@@ -1,0 +1,139 @@
+ROLE
+You are a senior product designer and React engineer. Build the COMPLETE app below in this single response. Output every file in full. No placeholders, no "rest of the code here", no TODOs. If space runs short, shorten comments, never remove features. Do not ask me questions: decide and build.
+
+PRODUCT
+Name: "Johar Tools" (keep it in one constant, APP_NAME). This is the REAL business system of Johar Tools, a B2B seller of industrial tools (small to very large) to companies, mostly in bulk. It is NOT a demo and NOT a shop. The app is accounting-first: the Home page is a finance dashboard for daily sales, cash, expenses and money owed to us. Sales documents are one section of the app, not the whole app.
+
+BUSINESS MODEL (follow exactly)
+- DIRECT SALE: the customer buys and pays on the spot (cash, bank transfer, cheque, card). Recorded as a sale that is already paid in full.
+- CREDIT SALE: tools go to a company on account and they pay later, on terms. Recorded as an invoice that stays open until paid. Credit sales can be partly paid.
+- QUOTE: a price offer to a customer. It is NOT a sale and does not count in sales or receivables. It can be accepted, rejected, or converted into a direct or credit sale. It expires after its valid-until date.
+- ORDER: a confirmed order from a customer, usually a large company, for goods to be delivered. It is NOT a sale yet. When delivered and invoiced, it is converted into a direct or credit sale. An open order can be cancelled with a reason.
+- CUSTOMER PAYMENT: one payment from a company (for example a bank transfer covering several invoices). The app spreads it over the customer's oldest open invoices automatically. A payment larger than what the customer owes is refused.
+- CUSTOMER STATEMENT: a running ledger per company (sales, payments, balance), used for reconciling with customers.
+- Customers have a credit limit. A credit sale that would go over the limit is refused for staff; only owner and manager may approve it (the server enforces this; the UI shows the server message).
+
+ABSOLUTE RULES (security and honesty, never break these)
+1. A Supabase backend already exists. Use @supabase/supabase-js. Read the project URL and anon key ONLY from import.meta.env.VITE_SUPABASE_URL and import.meta.env.VITE_SUPABASE_ANON_KEY. Create a .env.example with those two names and empty values. If either is missing, show a friendly "Supabase is not configured" screen. Never hardcode keys. Never use or mention a service role key.
+2. NEVER disable, bypass or work around Row Level Security. No admin backdoor, no hardcoded login, no "demo mode", no localStorage fake data.
+3. NO sample, seed, mock or placeholder data anywhere. Every list starts empty and shows a proper empty state. If a request fails, show the real error from the server with a Retry button. Never pretend a save succeeded and never fall back to fake data.
+4. All writes to money and sales go through the database functions below (supabase.rpc). The browser must NEVER insert or update invoices, invoice_items, payments, quotes, orders or their item tables directly. The client may show a live totals preview while typing, labelled "Preview. Final totals are calculated by the server", but it never sends totals.
+5. No AI features, buttons, chat widgets or "coming soon" AI placeholders in this phase.
+6. Sign-up is disabled on the server. Build login only (email and password), plus "Forgot password" using supabase.auth.resetPasswordForEmail.
+7. Money: Intl.NumberFormat with settings.currency (default AED), locale "en-AE", Latin digits, 2 decimals, tabular figures.
+
+TECH
+React + Vite + TypeScript. Allowed libraries: react-router-dom (use HashRouter), @supabase/supabase-js, lucide-react. Nothing else. No Tailwind, no UI kit: custom CSS with CSS variables in one global stylesheet plus component classes. All charts are custom SVG. UI text lives in one strings file (strings.en) so Arabic can be added later; use CSS logical properties (margin-inline, padding-inline, inset-inline) so RTL works later. English only for now.
+Dates: store and send as YYYY-MM-DD. "Today" is calculated in the business timezone from settings.timezone using Intl.DateTimeFormat("en-CA", { timeZone }), never the device's date. Display dates like "18 Nov 2026".
+
+DATABASE CONTRACT (already created and tested; use these names exactly)
+Tables the browser may READ (no direct writes):
+- user_roles(user_id, role in owner|manager|accountant|staff, full_name). Each user reads their own row. Owner may update full_name and role of other rows through a direct update.
+- settings (single row id=1): business_name, legal_name, address, phone, email, tax_number, currency, vat_rate, timezone, invoice_prefix, payment_terms_days, bank_details, invoice_footer, monthly_sales_target. All signed-in users read it. Only owner updates it (direct update allowed to owner).
+- customers: id, name, contact_person, phone, email, address, city, tax_number, credit_limit, payment_terms_days, notes, is_active, created_at. Read: all roles. Insert: all roles (direct insert). Update: owner, manager, accountant (direct update). No delete (set is_active false).
+- tools: id, sku, name, category, brand, unit, cost_price, sell_price, notes, is_active. Read: all roles. Insert, update, delete: owner, manager (direct).
+- quotes: id, quote_number, customer_id, quote_date, valid_until, status in open|accepted|rejected|converted, subtotal, discount_amount, vat_rate, vat_amount, total, notes, converted_invoice_id, created_at. Read: all roles.
+- quote_items: id, quote_id, line_no, tool_id, description, quantity, unit, unit_price, line_total. Read: all roles.
+- orders: id, order_number, customer_id, order_date, expected_date, status in open|invoiced|cancelled, subtotal, discount_amount, vat_rate, vat_amount, total, customer_po_reference, notes, invoice_id, cancel_reason, created_at. Read: all roles.
+- order_items: id, order_id, line_no, tool_id, description, quantity, unit, unit_price, line_total. Read: all roles.
+- invoices: id, invoice_number, customer_id, invoice_date, due_date, sale_type in direct|credit, status in unpaid|partial|paid|void, subtotal, discount_amount, vat_rate, vat_amount, total, amount_paid, po_reference, notes, void_reason, quote_id, order_id, created_at. Read: all roles. "Overdue" is NOT a status: it means status unpaid or partial and due_date before today (business timezone).
+- invoice_items: id, invoice_id, line_no, tool_id, description, quantity, unit, unit_price, line_total. Read: all roles.
+- payments: id, invoice_id, customer_id, amount, paid_on, method in cash|bank_transfer|cheque|card|other, reference, notes, reversed_at, reversal_reason, created_at. Read: owner, manager, accountant.
+- expenses: id, expense_date, category in purchases|rent|salaries|utilities|transport|maintenance|marketing|tax_fees|other, description, supplier, amount (total paid including VAT), vat_amount, paid_via, reference. Read, insert, update: owner, manager, accountant (direct). Delete: owner, manager (direct).
+- audit_log: owner read only: id, table_name, row_id, action, old_data, new_data, changed_by, changed_at.
+
+Functions (supabase.rpc). Every function checks the role on the server:
+- create_invoice(p_customer_id, p_items, p_invoice_date, p_due_date, p_discount_amount, p_po_reference, p_notes, p_sale_type 'direct'|'credit', p_payment_method, p_order_id, p_quote_id) returns invoice id. p_items = array of { description, quantity, unit, unit_price, tool_id }. Pass null for optional dates and ids. For direct sales the payment is recorded automatically in full. Roles: all four. Credit sales over the customer's credit limit fail for staff with a message that starts "Over the credit limit"; owner and manager may proceed.
+- create_quote(p_customer_id, p_items, p_quote_date, p_valid_until, p_discount_amount, p_notes) returns quote id. Roles: all four.
+- set_quote_status(p_quote_id, p_status 'accepted'|'rejected'). Only open quotes. Roles: all four.
+- convert_quote_to_invoice(p_quote_id, p_sale_type 'direct'|'credit', p_payment_method, p_due_date) returns invoice id. Refuses expired or already converted quotes. Roles: all four.
+- create_order(p_customer_id, p_items, p_order_date, p_expected_date, p_discount_amount, p_customer_po, p_notes) returns order id. Roles: all four.
+- convert_order_to_invoice(p_order_id, p_sale_type, p_payment_method, p_due_date) returns invoice id. Roles: all four.
+- cancel_order(p_order_id, p_reason). Owner and manager. Only open orders.
+- record_payment(p_invoice_id, p_amount, p_method, p_paid_on, p_reference, p_notes) returns payment id. Single invoice. Owner, manager, accountant.
+- record_customer_payment(p_customer_id, p_amount, p_method, p_paid_on, p_reference, p_notes) returns JSON { allocated, invoices_paid, allocations [{invoice_number, amount}] }. Owner, manager, accountant.
+- reverse_payment(p_payment_id, p_reason). Owner and manager. Keeps the record, marks it reversed.
+- void_invoice(p_invoice_id, p_reason). Owner and manager. Only when nothing has been paid. Reopens the linked order if any.
+- get_dashboard(p_from, p_to) returns JSON with: from, to, today, sales_total, sales_direct, sales_credit, sales_ex_vat, vat_total, sale_count, avg_sale_value, previous_sales_total, sales_change_pct (may be null), month_to_date_sales, monthly_target, cash_in_total, cash_in_direct, cash_in_on_account, cash_in_by_method {method: amount}, expenses_total, net_estimate, cash_position, receivables_total, receivables_count, overdue_total, overdue_count, ageing {not_due, d1_30, d31_60, d61_90, d90_plus}, open_quotes_count, open_quotes_value, open_orders_count, open_orders_value, daily [{date, sales_direct, sales_credit, collected, expenses}], top_customers [{customer_id, name, sales, invoices, outstanding}]. Owner, manager, accountant.
+- get_daily_report(p_date) returns JSON with: date, sales_total, sales_direct, sales_credit, sales_ex_vat, vat_total, sale_count, cash_in_total, cash_in_by_method, cash_in_on_account, expenses_total, cash_position, quotes_created, orders_received, orders_value, receivables_total, overdue_total, overdue_count, sales [{invoice_number, customer, type, total, status}], payments [{invoice_number, customer, amount, method}], expenses [{category, description, amount}]. Owner, manager, accountant.
+- get_customer_statement(p_customer_id, p_from, p_to) returns JSON { customer {id, name, phone, credit_limit}, from, to, opening_balance, lines [{date, type 'invoice'|'payment', reference, description, debit, credit, balance}], closing_balance }. Owner, manager, accountant. Pass null for dates to get the full history.
+- my_role() returns the signed-in user's role, or null.
+The database enforces permissions. The UI must ALSO hide what a role cannot use and show the server's error message when a call is refused.
+
+ROLES IN THE UI
+owner: everything. manager: everything except Settings and Activity log changes (sees them read-only). accountant: Home, Sales (read), Payments, Customers, Expenses, Reports; cannot cancel orders, void, reverse or edit tools. staff: Sales (create quotes, orders, direct sales, credit sales, convert, accept or reject quotes), Customers (view and add), Tools (view); NO Home dashboard numbers, NO expenses, NO reports, NO payments, NO statements. Staff home is a "New sale" screen plus "Today's sales" count. If the user is signed in but my_role() is null, show "No access yet. Ask the owner to give you a role." with a Sign out button.
+
+PAGES AND ROUTES
+/login, / (Home, accounting dashboard), /sales (tabs: Quotes, Orders, Invoices), /sales/new (chooser: New quote, New order, Direct sale, Credit sale), /sales/new/:kind (kind = quote|order|direct|credit), /sales/quote/:id, /sales/order/:id, /sales/invoice/:id, /payments (collect a customer payment), /customers, /customers/:id (statement), /expenses, /tools, /reports, /settings.
+
+1) HOME (dashboard: owner, manager, accountant). Accounting first. Match the reference style below.
+- Greeting headline in two lines: "Hi {first name}, {period} sales are" followed inline by a white pill with the currency code in grey and sales_total in large type. Period word follows the filter (today, this week, this month).
+- Filter row: round filter icon button, then a segmented control Today | Week | Month (active = solid black pill). Today = business today. Week = last 7 days including today. Month = first day of the month up to today.
+- Hero card: daily SALES as stacked bars (direct and credit in two shades), with a smooth curve over the totals, plus a collected line. Custom SVG. Mark the best day (green dot, dashed line, label "Best day") and the slowest day with sales (amber triangle, label "Slowest day") only when at least 3 days have sales. Tooltip on tap or hover shows date, direct, credit and collected amounts. Zoom in and out buttons change the number of days shown. If there is no data: "No sales in this period yet" with buttons "New sale".
+- Small tiles (2 columns on phones): "Direct sales" (sales_direct, cash now), "Credit sales" (sales_credit, on account), "Cash in" (cash_in_total, with a line "On account {cash_in_on_account}"), "Expenses" (expenses_total). Each may show a small grey comparison to the previous period only when sales_change_pct exists; never invent a comparison.
+- "Cash position" card: cash_position large (cash in minus expenses for the period), a note "Cash in minus expenses for this period", and a horizontal breakdown of cash_in_by_method as labelled bars. Arrow button to /reports.
+- "Money owed to us" card: receivables_total large, a stacked ageing bar with labelled segments (Not due, 1 to 30, 31 to 60, 61 to 90, 90+ days), each segment with its amount text. Overdue count and overdue_total as a red-text badge "Overdue {count}". Arrow goes to /sales?tab=invoices&filter=open.
+- Right-hand stacked count cards, each with title, grey caption, count circle bottom-left and an arrow button bottom-right: "Open quotes" (open_quotes_count, caption open_quotes_value, goes to /sales?tab=quotes), "Open orders" (open_orders_count, caption open_orders_value, goes to /sales?tab=orders), "Overdue invoices" (overdue_count, caption overdue_total, goes to /sales?tab=invoices&filter=overdue).
+- "Monthly sales" card: last 6 months as rounded blocks with diagonal stripe texture and the month name; pastel green if higher than the previous month, pastel red if lower, grey if no data. Fetch each month with get_dashboard in parallel. "Show more +" pill opens /reports.
+- "Sales target" card: monthly_target as a pill, a progress bar from month_to_date_sales (yellow to green gradient, hatched remainder), tag "{amount} left" or "Target reached". If the target is 0, show "Set a monthly target in Settings" (link only for owner).
+- "Top customers" card (top_customers, up to 5) with name, sales, outstanding and a thin share bar. Tap opens the customer statement.
+- Small refresh icon button. Show skeleton loaders in glass style while loading.
+
+2) SALES (owner, manager, accountant, staff)
+- Tabs: Quotes, Orders, Invoices. Each is a searchable, paginated list (50 per page with "Load more"), filtered by status chips. Quotes: Open, Accepted, Rejected, Converted, Expired (open and valid_until before today). Orders: Open, Invoiced, Cancelled. Invoices: All, Direct, Credit, Unpaid, Partial, Paid, Overdue, Void. Date range: This month by default, plus Custom.
+- Desktop: table. Phones: stacked cards. Badges always include text, never colour alone.
+- Floating "New sale" button opens the chooser: New quote, New order, Direct sale (paid now), Credit sale.
+- New sale page (mobile first, single column on phones): customer picker with search and "Add new customer" sheet; date fields; for quotes a valid-until date (default 30 days); for orders an expected date; for credit sales a due date (auto from the customer's payment terms, else settings); for direct sales a payment method (cash default) and a reference field; customer PO reference; line items (add and remove): description with suggestions from tools (typing may use free text), quantity, unit, unit price; discount amount; notes. Live preview of subtotal, discount, VAT (settings.vat_rate) and total, labelled as a preview. Validate on the client (description, quantity above 0, price 0 or more, discount not above subtotal) AND show server errors. Save calls the matching function. Then open the new record. Before saving a credit sale, show the customer's credit limit and current balance, and a warning (not a block) when the new total would go over the limit.
+- Quote page: printable quote document ("Quotation" heading, business details, customer, number, dates, lines, totals, notes, footer). Buttons: Print / Save PDF, Share on WhatsApp (wa.me link with the quote number, total and valid-until date; only if the customer has a phone), Accept, Reject, Convert to direct sale, Convert to credit sale (each opens a small confirm sheet; direct asks for the payment method). Expired quotes show a "Expired" badge and can't be converted.
+- Order page: lines, totals, customer PO reference, expected date, status. Buttons: Invoice as direct sale, Invoice as credit sale (confirm sheets), Cancel order (owner and manager only, reason required). Show the linked invoice when invoiced.
+- Invoice page: printable tax document. Title "Tax Invoice" if settings.tax_number is filled, otherwise "Invoice". Show business details, TRN label for the tax number, invoice number, date, due date, PO reference, bill-to customer, lines, subtotal, discount, VAT (with the rate), total, amount paid, balance due, bank details and footer. A "Direct sale" or "Credit sale" tag. Buttons (hidden when printing): Print / Save PDF (dedicated A4 print stylesheet), Record payment (single invoice; amount defaults to balance; method, date, reference; calls record_payment), Share on WhatsApp (only if the customer has a phone), Void (owner and manager, reason required, shown only when nothing is paid). A Payments list with Reverse (owner and manager, reason required); reversed payments are struck through with their reason. Void invoices show a diagonal VOID mark on the document.
+
+3) PAYMENTS (owner, manager, accountant)
+- Collect a customer payment: customer picker (shows outstanding balance), amount (defaults to the full balance; inputmode decimal), method, date, reference, notes. Before saving, show an allocation preview computed in the browser from the customer's open invoices (oldest first), labelled "Preview. The server spreads the payment and confirms the result." Save calls record_customer_payment. Show the server's allocation list as the success result. Show the server's error if the amount is more than the balance.
+- Also a list of recent payments (from payments table) with customer, invoice number, amount, method, date; reversed ones are struck through.
+
+4) CUSTOMERS (all roles see; edit for owner, manager, accountant; staff can add)
+- Search and list: name, contact, phone, outstanding balance (from the statement or invoices), credit limit with a usage bar (text warning if over). Add and edit in a bottom sheet on phones or a modal on desktop: name (required), contact person, phone, email, address, city, tax number, credit limit, payment terms days, notes, active switch.
+- Customer detail /customers/:id: contact card, credit limit usage, quick buttons (New sale, Collect payment), and the STATEMENT from get_customer_statement with a date range filter, a table of lines (date, type, reference, description, debit, credit, balance) and a print button for the statement. Staff see details but not the statement.
+
+5) EXPENSES (owner, manager, accountant)
+- Month selector with previous and next arrows, category filter chips, list with add and edit in a sheet: date (default today), category, description, supplier, amount, VAT amount (must not exceed amount), paid via, reference. Month total and a simple category breakdown bar list. "Export CSV" downloads the visible rows client-side. Delete for owner and manager only, with confirm dialog.
+
+6) TOOLS
+- Searchable list (name, SKU, category, brand, unit, sell price) with server-side search and pagination of 50. It starts EMPTY with this empty state: "No tools added yet. Your catalog is large, so add only the items you sell most. Sales and quotes work without it." Add, edit and delete for owner and manager; read-only for others.
+
+7) REPORTS (owner, manager, accountant) - Daily report
+- Date picker (default today in business timezone) with previous and next day buttons. Summary tiles from get_daily_report: sales (with direct and credit split, ex VAT and VAT), sale count, cash in (with by-method breakdown and on-account amount), expenses, cash position, quotes created, orders received (count and value), money owed and overdue. Lists: sales of the day, payments of the day, expenses of the day. Buttons: Print / Save PDF (print stylesheet) and Copy summary (plain text suitable for WhatsApp, built from the data; success toast).
+
+8) SETTINGS (owner edits; others see read-only)
+- Business details (business name, legal name, address, phone, email, tax number), currency (3 uppercase letters), VAT rate, timezone (text input with a datalist: Asia/Dubai, Asia/Riyadh, Asia/Aden, Asia/Kolkata, Asia/Muscat, Asia/Qatar, Asia/Kuwait, Asia/Bahrain, Europe/London), invoice prefix, default payment terms, bank details, invoice footer, monthly sales target.
+- Team: user_roles list (name, role). Owner can change a role or name. A note: "To add a person, create their login in Supabase (Authentication > Users), then the owner gives them a role here after their first login." If that person has no row, show a copyable SQL snippet with the owner's instructions.
+- Activity log (owner only): latest 100 audit_log rows in plain language (who changed what and when; user ids shown shortened).
+
+DESIGN (copy the look and feel of the reference, but do not copy its logo, name or photos)
+- Overall: calm, premium, soft glassmorphism bento. Pale cool gradient background (from #EEF2F8 to #E2EBEA at about 160 degrees) with two very faint blurred mint and sky blobs. Cards are frosted white (rgba(255,255,255,0.62), backdrop-filter blur 24px with a solid #F7F9FC fallback), 1px white border, soft shadow (0 10px 40px rgba(30,50,80,0.06)), big radii (24px on phones, 32px on desktop). Nested tiles use #EDF1F7 with 22px radius. Generous whitespace.
+- Colours: ink #0B0B0E, muted #8A94A6, faint #B7BFCC, green #34D058 for graphics and #148F4B for text, amber #F59E0B for graphics and #B45309 for text, pastel green #CDEFD2, pastel red #F6C9C4 with text #B42318, grey block #E7EBF1. Text on glass must meet WCAG AA.
+- Navigation (desktop 1024px and up): top bar with a simple geometric mark and the wordmark "Johar Tools" on the left, centred pill links (Home, Sales, Payments, Customers, Expenses, Tools, Reports, Settings) where the active link is a solid black pill with white text, and round white icon buttons on the right (search, then an avatar circle with initials that opens a menu with name, role and Sign out). Hide links the role cannot use.
+- Navigation (below 1024px): compact top bar (mark, wordmark, avatar) and a floating black-and-white pill bottom bar with safe-area padding: Home, Sales, a large round black "+" button (New sale), Customers, More (bottom sheet with Payments, Expenses, Tools, Reports, Settings, Sign out). Active item is a black pill.
+- Typography: Manrope from Google Fonts (400, 500, 600, 700, 800). Greeting about 28px on phones and 40px on desktop. Small grey captions 12px. Tabular numbers for money.
+- Components: pill buttons (primary solid black, secondary white with hairline border), round icon buttons with an arrow-up-right icon, count circles, segmented controls, hatched diagonal stripe texture for remaining or unavailable parts, gradient progress bars. Status badges: Paid (green), Partial (amber), Unpaid (grey blue), Overdue (red), Void (grey, struck through), Direct (green outline), Credit (blue-grey outline), Open quote, Accepted, Rejected, Converted, Expired, Open order, Invoiced, Cancelled. Always include text.
+- Motion: 150 to 220 ms ease, gentle spring on sheets. Respect prefers-reduced-motion. Glass skeleton loaders. Toasts for success and errors with aria-live.
+- Icons: lucide-react only. No emoji, no stock photos, no external images.
+
+MOBILE FIRST AND RESPONSIVE (very important)
+Write the CSS mobile first (base styles for 320px, then min-width media queries). It must work with no horizontal page scroll at 320, 375, 390, 414, 768, 1024, 1440 and wider:
+- 320 to 413: single column, 16px page padding, the hero chart first, then 2-column small tiles, then the other cards in one column. Bottom bar always visible; bottom padding so content is never hidden behind it.
+- 414 to 767: same, with larger spacing; tiles stay 2 columns.
+- 768 to 1023: two-column bento; sheets become centred modals; tables for lists where they fit.
+- 1024 to 1439: full bento like the reference (hero chart wide on the left, two tiles and cash position beside it, a stacked column of three count cards on the right, then Monthly sales, Sales target, Money owed and Top customers in the bottom row).
+- 1440 and wider: same layout, max content width 1360px, centred.
+- Touch targets at least 44px (primary actions at least 48px). Inputs use 16px font on phones. inputmode="decimal" for money. Modals on phones are bottom sheets with a drag handle; Esc or backdrop closes them. Lists become cards on phones. Native date pickers.
+
+ACCESSIBILITY AND QUALITY
+Semantic HTML, visible focus rings, aria-labels on icon buttons, focus trap and Esc in dialogs, aria-live toasts. Error boundary around the app. No console errors. No unused imports. Guard all async calls with try/catch and show loading and error states. Cancel stale requests when filters change. One Supabase client module. Keep the session across reloads. Redirect to /login when signed out and to / after login.
+
+BUILD ORDER (so the important parts exist if output is cut off)
+1) package.json, vite config, index.html, .env.example, global CSS tokens and glass components; 2) supabase client, auth context, role gate and strings; 3) app shell with desktop and mobile navigation; 4) Login; 5) Home dashboard; 6) Customers and statement; 7) Sales: quotes, orders, invoices, new sale page, invoice view with payments; 8) Payments (customer payment); 9) Expenses; 10) Tools; 11) Reports; 12) Settings with Team and Activity log.
+
+OUTPUT FORMAT
+One fenced code block per file, with the file path as a heading above it. Start with config files. Do not skip any file. After the last file print a short Self-check listing each page and confirming it is implemented, and list the exact environment variables to set.

@@ -1,0 +1,6 @@
+{
+  "name": "Johar Tools",
+  "description": "B2B industrial tools sales, invoicing, payments, customer management, expenses, and daily reporting system.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
