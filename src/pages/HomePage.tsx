@@ -23,6 +23,7 @@ import {
   getMonthStartYMD,
 } from '../lib/format';
 import { strings } from '../constants/strings.en';
+import { getPermissions } from '../lib/permissions';
 import type { DashboardData } from '../types/database';
 import { HeroSalesChart } from '../components/DashboardCharts';
 
@@ -172,6 +173,7 @@ function StaffHomeView() {
 
 export function HomePage() {
   const { role, roleRow, user, currency, today } = useAuth();
+  const perms = getPermissions(role);
 
   const [period, setPeriod] = useState<PeriodKey>('month');
   const [showRangeInfo, setShowRangeInfo] = useState(false);
@@ -208,7 +210,7 @@ export function HomePage() {
   }, [period, today]);
 
   const loadDashboard = useCallback(async () => {
-    if (role === 'staff' || !role) return;
+    if (!perms.showFullDashboard) return;
     const seq = ++dashSeqRef.current;
     setDashLoading(true);
     setDashError(null);
@@ -242,10 +244,10 @@ export function HomePage() {
     } finally {
       if (seq === dashSeqRef.current) setDashLoading(false);
     }
-  }, [role, dateRange]);
+  }, [perms.showFullDashboard, dateRange]);
 
   const loadMonths = useCallback(async () => {
-    if (role === 'staff' || !role) return;
+    if (!perms.showFullDashboard) return;
     const seq = ++monthsSeqRef.current;
     setMonthsLoading(true);
     setMonthsError(null);
@@ -285,7 +287,7 @@ export function HomePage() {
     } finally {
       if (seq === monthsSeqRef.current) setMonthsLoading(false);
     }
-  }, [role, today]);
+  }, [perms.showFullDashboard, today]);
 
   useEffect(() => {
     void loadDashboard();
@@ -295,11 +297,11 @@ export function HomePage() {
     void loadMonths();
   }, [loadMonths]);
 
-  if (role === 'staff') {
+  if (!perms.showFullDashboard) {
     return <StaffHomeView />;
   }
 
-  const canCreateSale = role !== 'accountant';
+  const canCreateSale = perms.canCreateSale;
   const periodLabel =
     period === 'today'
       ? strings.dashboard.periodToday

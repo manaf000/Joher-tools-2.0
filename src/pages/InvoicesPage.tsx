@@ -10,6 +10,7 @@ import {
   getMonthStartYMD,
 } from '../lib/format';
 import { strings } from '../constants/strings.en';
+import { getPermissions } from '../lib/permissions';
 import type { Invoice } from '../types/database';
 import { StatusBadge } from '../components/StatusBadge';
 
@@ -19,7 +20,7 @@ export function InvoicesPage() {
   const { role, currency, today } = useAuth();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const canCreate = role !== 'accountant';
+  const canCreate = getPermissions(role).canCreateSale;
 
   const rawFilter = searchParams.get('filter') || 'all';
   const [statusFilter, setStatusFilter] = useState<string>(rawFilter);

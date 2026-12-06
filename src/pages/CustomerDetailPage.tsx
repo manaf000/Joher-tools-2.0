@@ -5,15 +5,17 @@ import { useAuth } from '../contexts/AuthContext';
 import { requireSupabase } from '../lib/supabase';
 import { extractErrorMessage, formatDisplayDate, formatMoney } from '../lib/format';
 import { strings } from '../constants/strings.en';
+import { getPermissions } from '../lib/permissions';
 import type { Customer, CustomerStatementData } from '../types/database';
 import { CustomerFormSheet } from './CustomersPage';
 
 export function CustomerDetailPage() {
   const { id } = useParams<{ id: string }>();
   const { role, settings, currency } = useAuth();
-  const canEdit = role === 'owner' || role === 'manager' || role === 'accountant';
-  const canSeeStatement = role !== 'staff';
-  const canCreateSale = role !== 'accountant';
+  const perms = getPermissions(role);
+  const canEdit = perms.canEditCustomers;
+  const canSeeStatement = perms.canSeeCustomerStatement;
+  const canCreateSale = perms.canCreateSale;
 
   const [customer, setCustomer] = useState<Customer | null>(null);
   const [outstanding, setOutstanding] = useState(0);

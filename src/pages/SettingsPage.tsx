@@ -5,6 +5,7 @@ import { useToast } from '../contexts/ToastContext';
 import { requireSupabase } from '../lib/supabase';
 import { extractErrorMessage, formatTimestamp } from '../lib/format';
 import { strings } from '../constants/strings.en';
+import { getPermissions } from '../lib/permissions';
 import type { AuditLog, RoleRow, UserRole } from '../types/database';
 
 const COMMON_TIMEZONES = [
@@ -41,7 +42,7 @@ function describeAuditRow(row: AuditLog, tz: string): string {
 export function SettingsPage() {
   const { role, settings, timezone, refreshSettings } = useAuth();
   const { showToast } = useToast();
-  const isOwner = role === 'owner';
+  const isOwner = getPermissions(role).canManageSettings;
 
   const [businessName, setBusinessName] = useState('');
   const [legalName, setLegalName] = useState('');

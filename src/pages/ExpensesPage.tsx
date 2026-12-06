@@ -13,6 +13,7 @@ import {
   shiftYearMonth,
 } from '../lib/format';
 import { strings } from '../constants/strings.en';
+import { getPermissions } from '../lib/permissions';
 import type { Expense, ExpenseCategory } from '../types/database';
 import { ModalSheet } from '../components/ModalSheet';
 
@@ -42,7 +43,7 @@ interface ExpenseFormState {
 export function ExpensesPage() {
   const { role, currency, today } = useAuth();
   const { showToast } = useToast();
-  const canDelete = role === 'owner' || role === 'manager';
+  const canDelete = getPermissions(role).canDeleteExpenses;
 
   const [yearMonth, setYearMonth] = useState(() => today.slice(0, 7));
   const [catFilter, setCatFilter] = useState<'all' | ExpenseCategory>('all');

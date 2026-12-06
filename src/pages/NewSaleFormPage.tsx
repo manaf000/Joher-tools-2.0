@@ -6,6 +6,7 @@ import { useToast } from '../contexts/ToastContext';
 import { requireSupabase } from '../lib/supabase';
 import { addDaysYMD, extractErrorMessage, formatMoney } from '../lib/format';
 import { strings } from '../constants/strings.en';
+import { getPermissions } from '../lib/permissions';
 import type { Customer, PaymentMethod, Tool } from '../types/database';
 import { CustomerFormSheet } from './CustomersPage';
 
@@ -37,7 +38,7 @@ export function NewSaleFormPage() {
   const { kind } = useParams<{ kind?: string }>();
   const { role } = useAuth();
 
-  if (role === 'accountant') {
+  if (!getPermissions(role).canCreateSale) {
     return <Navigate to="/sales" replace />;
   }
 

@@ -5,6 +5,7 @@ import { useToast } from '../contexts/ToastContext';
 import { requireSupabase } from '../lib/supabase';
 import { extractErrorMessage, formatMoney } from '../lib/format';
 import { strings } from '../constants/strings.en';
+import { getPermissions } from '../lib/permissions';
 import type { Tool } from '../types/database';
 import { ModalSheet } from '../components/ModalSheet';
 
@@ -39,7 +40,7 @@ function emptyToolForm(): ToolFormState {
 export function ToolsPage() {
   const { role, currency } = useAuth();
   const { showToast } = useToast();
-  const canManage = role === 'owner' || role === 'manager';
+  const canManage = getPermissions(role).canManageTools;
 
   const [tools, setTools] = useState<Tool[]>([]);
   const [search, setSearch] = useState('');

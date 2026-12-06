@@ -12,6 +12,7 @@ import {
   sanitizePhoneForWhatsApp,
 } from '../lib/format';
 import { strings } from '../constants/strings.en';
+import { getPermissions } from '../lib/permissions';
 import type { Invoice, LineItemRecord, Payment, PaymentMethod } from '../types/database';
 import { StatusBadge } from '../components/StatusBadge';
 import { ModalSheet } from '../components/ModalSheet';
@@ -21,8 +22,9 @@ export function InvoiceDetailPage() {
   const { role, settings, currency, today } = useAuth();
   const { showToast } = useToast();
 
-  const canRecordPayment = role === 'owner' || role === 'manager' || role === 'accountant';
-  const canVoidOrReverse = role === 'owner' || role === 'manager';
+  const perms = getPermissions(role);
+  const canRecordPayment = perms.canRecordPayment;
+  const canVoidOrReverse = perms.canVoidOrReverse;
 
   const [invoice, setInvoice] = useState<Invoice | null>(null);
   const [items, setItems] = useState<LineItemRecord[]>([]);

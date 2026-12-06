@@ -12,6 +12,7 @@ import {
   formatNumber,
 } from '../lib/format';
 import { strings } from '../constants/strings.en';
+import { getPermissions } from '../lib/permissions';
 import type { LineItemRecord, Order, PaymentMethod } from '../types/database';
 import { OrderStatusBadge } from '../components/StatusBadge';
 import { ModalSheet } from '../components/ModalSheet';
@@ -22,8 +23,9 @@ export function OrderDetailPage() {
   const { showToast } = useToast();
   const navigate = useNavigate();
 
-  const canInvoice = role !== 'accountant';
-  const canCancel = role === 'owner' || role === 'manager';
+  const perms = getPermissions(role);
+  const canInvoice = perms.canManageSalesDocs;
+  const canCancel = perms.canCancelOrder;
 
   const [order, setOrder] = useState<Order | null>(null);
   const [items, setItems] = useState<LineItemRecord[]>([]);

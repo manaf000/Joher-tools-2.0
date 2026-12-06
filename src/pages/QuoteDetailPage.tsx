@@ -21,6 +21,7 @@ import {
   sanitizePhoneForWhatsApp,
 } from '../lib/format';
 import { strings } from '../constants/strings.en';
+import { getPermissions } from '../lib/permissions';
 import type { LineItemRecord, PaymentMethod, Quote } from '../types/database';
 import { QuoteStatusBadge, isQuoteExpired } from '../components/StatusBadge';
 import { ModalSheet } from '../components/ModalSheet';
@@ -31,7 +32,7 @@ export function QuoteDetailPage() {
   const { showToast } = useToast();
   const navigate = useNavigate();
 
-  const canAct = role !== 'accountant';
+  const canAct = getPermissions(role).canManageSalesDocs;
 
   const [quote, setQuote] = useState<Quote | null>(null);
   const [items, setItems] = useState<LineItemRecord[]>([]);

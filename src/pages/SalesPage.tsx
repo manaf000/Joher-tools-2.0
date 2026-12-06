@@ -10,6 +10,7 @@ import {
   getMonthStartYMD,
 } from '../lib/format';
 import { strings } from '../constants/strings.en';
+import { getPermissions } from '../lib/permissions';
 import type { Invoice, Order, Quote } from '../types/database';
 import { OrderStatusBadge, QuoteStatusBadge, StatusBadge } from '../components/StatusBadge';
 
@@ -20,7 +21,7 @@ export function SalesPage() {
   const { role, currency, today } = useAuth();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const canCreate = role !== 'accountant';
+  const canCreate = getPermissions(role).canCreateSale;
 
   const rawTab = searchParams.get('tab');
   const activeTab: SalesTab =

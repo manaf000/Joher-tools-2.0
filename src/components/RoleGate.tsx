@@ -3,6 +3,7 @@ import { Navigate } from 'react-router-dom';
 import { LogOut, RotateCcw, ShieldAlert } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { strings } from '../constants/strings.en';
+import { getPermissions } from '../lib/permissions';
 import type { UserRole } from '../types/database';
 
 interface RoleGateProps {
@@ -21,6 +22,7 @@ export function RoleGate({ allowedRoles, children }: RoleGateProps) {
     retryContext,
     signOut,
   } = useAuth();
+  const perms = getPermissions(role);
 
   if (loading || (session && !passwordRecovery && contextLoading && !role && !contextError)) {
     return (
@@ -66,7 +68,7 @@ export function RoleGate({ allowedRoles, children }: RoleGateProps) {
     );
   }
 
-  if (role === null) {
+  if (role === null && !perms.allowUnassignedRole) {
     return (
       <div className="login-shell">
         <div className="glass-card login-card state-box">
@@ -88,7 +90,7 @@ export function RoleGate({ allowedRoles, children }: RoleGateProps) {
     );
   }
 
-  if (allowedRoles && !allowedRoles.includes(role)) {
+  if (!perms.canAccessRoute(allowedRoles)) {
     return <Navigate to="/" replace />;
   }
 

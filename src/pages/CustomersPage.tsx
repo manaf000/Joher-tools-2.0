@@ -6,6 +6,7 @@ import { useToast } from '../contexts/ToastContext';
 import { requireSupabase } from '../lib/supabase';
 import { extractErrorMessage, formatMoney } from '../lib/format';
 import { strings } from '../constants/strings.en';
+import { getPermissions } from '../lib/permissions';
 import type { Customer } from '../types/database';
 import { ModalSheet } from '../components/ModalSheet';
 
@@ -327,7 +328,7 @@ export function CustomerFormSheet({
 export function CustomersPage() {
   const { role, settings, currency } = useAuth();
   const navigate = useNavigate();
-  const canEdit = role === 'owner' || role === 'manager' || role === 'accountant';
+  const canEdit = getPermissions(role).canEditCustomers;
 
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [balances, setBalances] = useState<Record<string, number>>({});

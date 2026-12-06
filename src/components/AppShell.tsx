@@ -21,6 +21,7 @@ import { strings } from '../constants/strings.en';
 import { ModalSheet } from './ModalSheet';
 import { requireSupabase } from '../lib/supabase';
 import { formatDisplayDate, formatMoney } from '../lib/format';
+import { getPermissions } from '../lib/permissions';
 import type { UserRole } from '../types/database';
 
 interface NavItem {
@@ -110,7 +111,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const avatarMenuRef = useRef<HTMLDivElement | null>(null);
   const searchSeqRef = useRef(0);
 
-  const visibleNavItems = ALL_NAV_ITEMS.filter((item) => (role ? item.roles.includes(role) : false));
+  const perms = getPermissions(role);
+  const visibleNavItems = ALL_NAV_ITEMS.filter((item) => perms.canAccessRoute(item.roles));
 
   const displayName =
     roleRow?.full_name?.trim() || user?.email?.split('@')[0] || 'Team Member';
