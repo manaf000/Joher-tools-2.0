@@ -6,6 +6,7 @@ import { AuthProvider } from './contexts/AuthContext';
 import { SupabaseUnconfigured } from './components/SupabaseUnconfigured';
 import { RoleGate } from './components/RoleGate';
 import { AppShell } from './components/AppShell';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { LoginPage } from './pages/LoginPage';
 import { HomePage } from './pages/HomePage';
 import { SalesPage } from './pages/SalesPage';
@@ -89,6 +90,7 @@ export default function App() {
               />
             </Routes>
           </HashRouter>
+          <OfflineIndicator />
         </AuthProvider>
       </ToastProvider>
     </ErrorBoundary>

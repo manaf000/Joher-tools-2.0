@@ -23,6 +23,7 @@ import { requireSupabase } from '../lib/supabase';
 import { formatDisplayDate, formatMoney } from '../lib/format';
 import { getPermissions } from '../lib/permissions';
 import { slidePill } from '../lib/slidePill';
+import { PWAInstallButton } from './PWAInstallButton';
 import type { UserRole } from '../types/database';
 
 interface NavItem {
@@ -294,6 +295,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </nav>
 
         <div className="topbar-actions">
+          <PWAInstallButton />
+
           <button
             type="button"
             className="icon-circle-btn"
@@ -411,6 +414,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </Link>
             );
           })}
+          <PWAInstallButton variant="menu" onAction={() => setMoreOpen(false)} />
           <hr
             style={{
               border: 'none',
