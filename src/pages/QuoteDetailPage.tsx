@@ -4,27 +4,37 @@ import {
   ArrowLeft,
   Check,
   CreditCard,
+  Download,
   FileText,
   MessageCircle,
-  Printer,
+  Trash2,
   X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import { requireSupabase } from '../lib/supabase';
+import { exportQuotePdf } from '../lib/pdfExport';
+import { deleteSalesDocument, isDeletePermissionError } from '../lib/salesDelete';
 import {
   addDaysYMD,
   extractErrorMessage,
-  formatDisplayDate,
   formatMoney,
   formatNumber,
-  sanitizePhoneForWhatsApp,
 } from '../lib/format';
 import { strings } from '../constants/strings.en';
 import { getPermissions } from '../lib/permissions';
 import type { LineItemRecord, PaymentMethod, Quote } from '../types/database';
 import { QuoteStatusBadge, isQuoteExpired } from '../components/StatusBadge';
 import { ModalSheet } from '../components/ModalSheet';
+import { DeleteSalesModal } from '../components/DeleteSalesModal';
+import { MotionArticle, MotionDiv } from '../components/MotionCard';
+import { SlidingSegmented } from '../components/SlidingSegmented';
+import {
+  buildQuoteWhatsAppUrl,
+  docTranslations,
+  formatDocDate,
+  type DocumentLanguage,
+} from '../lib/docLang';
 
 export function QuoteDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -32,12 +42,16 @@ export function QuoteDetailPage() {
   const { showToast } = useToast();
   const navigate = useNavigate();
 
-  const canAct = getPermissions(role).canManageSalesDocs;
+  const perms = getPermissions(role);
+  const canAct = perms.canManageSalesDocs;
+  const canDelete = perms.canDeleteSales;
 
   const [quote, setQuote] = useState<Quote | null>(null);
   const [items, setItems] = useState<LineItemRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [docLang, setDocLang] = useState<DocumentLanguage>('en');
+  const [pdfBusy, setPdfBusy] = useState(false);
   const seqRef = useRef(0);
 
   const [statusConfirm, setStatusConfirm] = useState<'accepted' | 'rejected' | null>(null);
@@ -49,6 +63,11 @@ export function QuoteDetailPage() {
   const [submitting, setSubmitting] = useState(false);
   const submitLockRef = useRef(false);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deletePermMissing, setDeletePermMissing] = useState(false);
 
   const loadQuote = useCallback(async () => {
     if (!id) return;
@@ -102,7 +121,7 @@ export function QuoteDetailPage() {
 
   if (error || !quote) {
     return (
-      <div className="glass-card state-box">
+      <MotionDiv className="glass-card state-box" delay={0}>
         <p style={{ margin: 0, fontWeight: 700 }}>{error || 'Quote not found'}</p>
         <div style={{ display: 'flex', gap: 10 }}>
           <Link to="/sales?tab=quotes" className="btn btn-secondary">
@@ -113,22 +132,20 @@ export function QuoteDetailPage() {
             {strings.common.retry}
           </button>
         </div>
-      </div>
+      </MotionDiv>
     );
   }
 
   const expired = isQuoteExpired(quote.status, quote.valid_until, today);
   const canConvert = canAct && !expired && (quote.status === 'open' || quote.status === 'accepted');
   const canSetStatus = canAct && quote.status === 'open' && !expired;
-
-  const phoneDigits = sanitizePhoneForWhatsApp(quote.customers?.phone);
-  const waText = `Hello ${quote.customers?.name || ''}, quotation ${quote.quote_number} for ${formatMoney(
-    quote.total,
-    currency
-  )} is valid until ${formatDisplayDate(quote.valid_until)}. Thank you - ${
-    settings?.business_name || strings.appName
-  }`;
-  const waUrl = phoneDigits ? `https://wa.me/${phoneDigits}?text=${encodeURIComponent(waText)}` : null;
+  const copy = docTranslations[docLang];
+  const waUrl = buildQuoteWhatsAppUrl({
+    quote,
+    settings,
+    currency,
+    lang: docLang,
+  });
 
   const handleSetStatus = async () => {
     if (!statusConfirm || submitLockRef.current) return;
@@ -182,6 +199,22 @@ export function QuoteDetailPage() {
     }
   };
 
+  const handleDeleteQuote = async () => {
+    setDeleting(true);
+    setDeleteError(null);
+    setDeletePermMissing(false);
+    try {
+      await deleteSalesDocument('quote', quote.id);
+      showToast('Quote deleted', 'success');
+      navigate('/sales?tab=quotes', { replace: true });
+    } catch (err) {
+      setDeleteError(extractErrorMessage(err));
+      setDeletePermMissing(isDeletePermissionError(err));
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
       <div className="page-header no-print">
@@ -195,18 +228,48 @@ export function QuoteDetailPage() {
           </div>
         </div>
 
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <button type="button" className="btn btn-secondary" onClick={() => window.print()}>
-            <Printer size={16} />
-            {strings.common.printSavePdf}
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <SlidingSegmented activeKey={docLang} role="group" aria-label="Document language">
+            <button
+              type="button"
+              className={`segmented-btn ${docLang === 'en' ? 'is-active' : ''}`}
+              onClick={() => setDocLang('en')}
+            >
+              Eng
+            </button>
+            <button
+              type="button"
+              className={`segmented-btn ${docLang === 'ar' ? 'is-active' : ''}`}
+              onClick={() => setDocLang('ar')}
+            >
+              Arb
+            </button>
+          </SlidingSegmented>
+
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={pdfBusy}
+            onClick={async () => {
+              setPdfBusy(true);
+              try {
+                await exportQuotePdf({ quote, items, settings, currency, lang: docLang });
+                showToast(strings.common.pdfSaved, 'success');
+              } catch (err) {
+                showToast(extractErrorMessage(err), 'error');
+              } finally {
+                setPdfBusy(false);
+              }
+            }}
+          >
+            <Download size={16} />
+            {pdfBusy ? strings.common.saving : strings.common.printSavePdf}
           </button>
 
-          {waUrl && (
-            <a href={waUrl} target="_blank" rel="noopener noreferrer" className="btn btn-secondary">
-              <MessageCircle size={16} />
-              {strings.sales.shareWhatsApp}
-            </a>
-          )}
+          <a href={waUrl} target="_blank" rel="noopener noreferrer" className="btn btn-secondary">
+            <MessageCircle size={16} />
+            {strings.sales.shareWhatsApp}
+          </a>
 
           {quote.converted_invoice_id && (
             <Link to={`/invoices/${quote.converted_invoice_id}`} className="btn btn-primary">
@@ -269,14 +332,30 @@ export function QuoteDetailPage() {
               </button>
             </>
           )}
+
+          {canDelete && (
+            <button
+              type="button"
+              className="btn-trash-subtle"
+              aria-label={`Delete ${quote.quote_number}`}
+              title={strings.common.delete}
+              onClick={() => {
+                setDeleteError(null);
+                setDeletePermMissing(false);
+                setDeleteOpen(true);
+              }}
+            >
+              <Trash2 size={16} />
+            </button>
+          )}
         </div>
       </div>
 
-      <article className="invoice-doc">
+      <MotionArticle className="invoice-doc" dir={docLang === 'ar' ? 'rtl' : 'ltr'} delay={0}>
         <div className="invoice-doc-header">
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
             <h2 style={{ margin: 0, fontSize: 26, fontWeight: 800, letterSpacing: '-0.02em' }}>
-              {strings.sales.quotationHeading}
+              {copy.quotationHeading}
             </h2>
             <div style={{ fontWeight: 700, fontSize: 16 }}>
               {settings?.business_name || strings.appName}
@@ -288,30 +367,30 @@ export function QuoteDetailPage() {
             </div>
             {settings?.tax_number && (
               <div className="caption" style={{ fontWeight: 700, color: 'var(--ink)' }}>
-                {strings.sales.trnLabel}: {settings.tax_number}
+                {copy.trnLabel}: {settings.tax_number}
               </div>
             )}
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 220 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16 }}>
-              <span className="caption">{strings.sales.quoteNumber}</span>
+              <span className="caption">{copy.quoteNumber}</span>
               <strong className="tabular">{quote.quote_number}</strong>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16 }}>
-              <span className="caption">{strings.sales.quoteDate}</span>
-              <span className="tabular">{formatDisplayDate(quote.quote_date)}</span>
+              <span className="caption">{copy.quoteDate}</span>
+              <span className="tabular">{formatDocDate(quote.quote_date, docLang)}</span>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16 }}>
-              <span className="caption">{strings.sales.validUntil}</span>
-              <span className="tabular">{formatDisplayDate(quote.valid_until)}</span>
+              <span className="caption">{copy.validUntil}</span>
+              <span className="tabular">{formatDocDate(quote.valid_until, docLang)}</span>
             </div>
           </div>
         </div>
 
         <div style={{ paddingBlock: 20, borderBottom: '1px solid var(--border-hairline)' }}>
           <div className="caption" style={{ fontWeight: 700, marginBottom: 4 }}>
-            {strings.sales.billTo}
+            {copy.billTo}
           </div>
           <div style={{ fontWeight: 700, fontSize: 16 }}>
             {quote.customers ? (
@@ -332,7 +411,7 @@ export function QuoteDetailPage() {
           )}
           {quote.customers?.tax_number && (
             <div className="caption">
-              {strings.sales.trnLabel}: {quote.customers.tax_number}
+              {copy.trnLabel}: {quote.customers.tax_number}
             </div>
           )}
         </div>
@@ -342,11 +421,11 @@ export function QuoteDetailPage() {
             <thead>
               <tr>
                 <th>#</th>
-                <th>{strings.sales.description}</th>
-                <th className="text-end">{strings.sales.qty}</th>
-                <th>{strings.sales.unit}</th>
-                <th className="text-end">{strings.sales.unitPrice}</th>
-                <th className="text-end">{strings.sales.lineTotal}</th>
+                <th>{copy.description}</th>
+                <th className="text-end">{copy.qty}</th>
+                <th>{copy.unit}</th>
+                <th className="text-end">{copy.unitPrice}</th>
+                <th className="text-end">{copy.lineTotal}</th>
               </tr>
             </thead>
             <tbody>
@@ -380,7 +459,7 @@ export function QuoteDetailPage() {
             {quote.notes && (
               <>
                 <div className="caption" style={{ fontWeight: 700 }}>
-                  {strings.common.notes}
+                  {copy.notes}
                 </div>
                 <div style={{ fontSize: 13, whiteSpace: 'pre-line' }}>{quote.notes}</div>
               </>
@@ -389,23 +468,23 @@ export function QuoteDetailPage() {
 
           <div className="invoice-totals-box">
             <div className="invoice-total-row">
-              <span>{strings.sales.subtotal}</span>
+              <span>{copy.subtotal}</span>
               <span className="tabular">{formatMoney(quote.subtotal, currency)}</span>
             </div>
             {Number(quote.discount_amount) > 0 && (
               <div className="invoice-total-row">
-                <span>{strings.sales.discount}</span>
+                <span>{copy.discount}</span>
                 <span className="tabular">-{formatMoney(quote.discount_amount, currency)}</span>
               </div>
             )}
             <div className="invoice-total-row">
               <span>
-                {strings.sales.vat} ({formatNumber(quote.vat_rate, 0)}%)
+                {copy.vat} ({formatNumber(quote.vat_rate, 0)}%)
               </span>
               <span className="tabular">{formatMoney(quote.vat_amount, currency)}</span>
             </div>
             <div className="invoice-total-row is-grand">
-              <span>{strings.sales.grandTotal}</span>
+              <span>{copy.grandTotal}</span>
               <span className="tabular">{formatMoney(quote.total, currency)}</span>
             </div>
           </div>
@@ -425,7 +504,7 @@ export function QuoteDetailPage() {
             {settings.invoice_footer}
           </div>
         )}
-      </article>
+      </MotionArticle>
 
       <ModalSheet
         open={Boolean(statusConfirm)}
@@ -521,6 +600,30 @@ export function QuoteDetailPage() {
           </div>
         </form>
       </ModalSheet>
+
+      <DeleteSalesModal
+        target={
+          deleteOpen
+            ? {
+                kind: 'quote',
+                id: quote.id,
+                docNumber: quote.quote_number,
+                customerName: quote.customers?.name || '—',
+                total: quote.total,
+              }
+            : null
+        }
+        currency={currency}
+        deleting={deleting}
+        error={deleteError}
+        showSqlHelper={deletePermMissing}
+        onClose={() => {
+          setDeleteOpen(false);
+          setDeleteError(null);
+          setDeletePermMissing(false);
+        }}
+        onConfirm={() => void handleDeleteQuote()}
+      />
     </div>
   );
 }

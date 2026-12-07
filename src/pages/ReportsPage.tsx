@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Copy, Printer } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Copy, Download } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import { requireSupabase } from '../lib/supabase';
+import { exportDailyReportPdf } from '../lib/pdfExport';
 import {
   addDaysYMD,
   extractErrorMessage,
@@ -13,6 +14,7 @@ import {
 import { strings } from '../constants/strings.en';
 import type { DailyReportData, PaymentMethod } from '../types/database';
 import { StatusBadge } from '../components/StatusBadge';
+import { MotionSection } from '../components/MotionCard';
 
 export function ReportsPage() {
   const { settings, currency, today } = useAuth();
@@ -130,8 +132,21 @@ export function ReportsPage() {
             {strings.reports.copySummary}
           </button>
 
-          <button type="button" className="btn btn-primary" onClick={() => window.print()}>
-            <Printer size={16} />
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={!report || loading}
+            onClick={() => {
+              if (!report) return;
+              try {
+                exportDailyReportPdf({ report, reportDate, settings, currency });
+                showToast(strings.common.pdfSaved, 'success');
+              } catch (err) {
+                showToast(extractErrorMessage(err), 'error');
+              }
+            }}
+          >
+            <Download size={16} />
             {strings.common.printSavePdf}
           </button>
         </div>
@@ -166,7 +181,7 @@ export function ReportsPage() {
       {!loading && !error && report && (
         <>
           <div className="form-grid form-grid-3">
-            <section className="glass-card">
+            <MotionSection className="glass-card" delay={0}>
               <div className="caption">{strings.reports.salesTotal}</div>
               <div className="kpi-value" style={{ marginTop: 4 }}>
                 {formatMoney(report.sales_total, currency)}
@@ -180,9 +195,9 @@ export function ReportsPage() {
                 {strings.reports.vatTotal}: {formatMoney(report.vat_total, currency)} ·{' '}
                 {formatNumber(report.sale_count)} sales
               </div>
-            </section>
+            </MotionSection>
 
-            <section className="glass-card">
+            <MotionSection className="glass-card" delay={0.05}>
               <div className="caption">{strings.reports.cashInTotal}</div>
               <div className="kpi-value text-green" style={{ marginTop: 4 }}>
                 {formatMoney(report.cash_in_total, currency)}
@@ -194,9 +209,9 @@ export function ReportsPage() {
                 {strings.reports.expensesTotal}: {formatMoney(report.expenses_total, currency)} ·{' '}
                 {strings.reports.cashPosition}: {formatMoney(report.cash_position, currency)}
               </div>
-            </section>
+            </MotionSection>
 
-            <section className="glass-card">
+            <MotionSection className="glass-card" delay={0.1}>
               <div className="caption">{strings.reports.receivablesTotal}</div>
               <div className="kpi-value" style={{ marginTop: 4 }}>
                 {formatMoney(report.receivables_total, currency)}
@@ -210,11 +225,11 @@ export function ReportsPage() {
                 {strings.reports.ordersReceived}: {formatNumber(report.orders_received)} (
                 {formatMoney(report.orders_value, currency)})
               </div>
-            </section>
+            </MotionSection>
           </div>
 
           <div className="form-grid form-grid-2">
-            <section className="glass-card">
+            <MotionSection className="glass-card" delay={0.12}>
               <h2 className="card-title" style={{ marginBlockEnd: 12 }}>
                 {strings.reports.paymentsByMethod}
               </h2>
@@ -240,9 +255,9 @@ export function ReportsPage() {
                   ))}
                 </div>
               )}
-            </section>
+            </MotionSection>
 
-            <section className="glass-card">
+            <MotionSection className="glass-card" delay={0.16}>
               <h2 className="card-title" style={{ marginBlockEnd: 12 }}>
                 {strings.reports.expensesOfDay}
               </h2>
@@ -267,10 +282,10 @@ export function ReportsPage() {
                   ))}
                 </div>
               )}
-            </section>
+            </MotionSection>
           </div>
 
-          <section className="glass-card">
+          <MotionSection className="glass-card" delay={0.2}>
             <h2 className="card-title" style={{ marginBlockEnd: 12 }}>
               {strings.reports.salesOfDay}
             </h2>
@@ -304,9 +319,9 @@ export function ReportsPage() {
                 </table>
               </div>
             )}
-          </section>
+          </MotionSection>
 
-          <section className="glass-card">
+          <MotionSection className="glass-card" delay={0.24}>
             <h2 className="card-title" style={{ marginBlockEnd: 12 }}>
               {strings.reports.paymentsOfDay}
             </h2>
@@ -338,7 +353,7 @@ export function ReportsPage() {
                 </table>
               </div>
             )}
-          </section>
+          </MotionSection>
         </>
       )}
     </div>

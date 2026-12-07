@@ -1,17 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { AlertTriangle, ArrowLeft, CreditCard, Edit3, Plus, Printer } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, CreditCard, Download, Edit3, Plus } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { useToast } from '../contexts/ToastContext';
 import { requireSupabase } from '../lib/supabase';
+import { exportCustomerStatementPdf } from '../lib/pdfExport';
 import { extractErrorMessage, formatDisplayDate, formatMoney } from '../lib/format';
 import { strings } from '../constants/strings.en';
 import { getPermissions } from '../lib/permissions';
 import type { Customer, CustomerStatementData } from '../types/database';
 import { CustomerFormSheet } from './CustomersPage';
+import { MotionDiv, MotionSection } from '../components/MotionCard';
 
 export function CustomerDetailPage() {
   const { id } = useParams<{ id: string }>();
   const { role, settings, currency } = useAuth();
+  const { showToast } = useToast();
   const perms = getPermissions(role);
   const canEdit = perms.canEditCustomers;
   const canSeeStatement = perms.canSeeCustomerStatement;
@@ -109,7 +113,7 @@ export function CustomerDetailPage() {
 
   if (error || !customer) {
     return (
-      <div className="glass-card state-box">
+      <MotionDiv className="glass-card state-box" delay={0}>
         <p style={{ margin: 0, fontWeight: 700 }}>{error || 'Customer not found'}</p>
         <div style={{ display: 'flex', gap: 10 }}>
           <Link to="/customers" className="btn btn-secondary">
@@ -120,7 +124,7 @@ export function CustomerDetailPage() {
             {strings.common.retry}
           </button>
         </div>
-      </div>
+      </MotionDiv>
     );
   }
 
@@ -172,7 +176,7 @@ export function CustomerDetailPage() {
       </div>
 
       <div className="form-grid form-grid-2">
-        <section className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <MotionSection className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }} delay={0}>
           <h2 className="card-title">Contact details</h2>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
             <div>
@@ -208,9 +212,9 @@ export function CustomerDetailPage() {
               <div style={{ fontSize: 14 }}>{customer.notes}</div>
             </div>
           )}
-        </section>
+        </MotionSection>
 
-        <section className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <MotionSection className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }} delay={0.06}>
           <h2 className="card-title">{strings.customers.outstandingBalance}</h2>
           <div className="tabular" style={{ fontSize: 28, fontWeight: 700 }}>
             {formatMoney(outstanding, currency)}
@@ -245,11 +249,11 @@ export function CustomerDetailPage() {
               No credit limit set.
             </p>
           )}
-        </section>
+        </MotionSection>
       </div>
 
       {canSeeStatement && (
-        <section className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <MotionSection className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }} delay={0.12}>
           <div className="card-head-row no-print" style={{ flexWrap: 'wrap' }}>
             <h2 className="card-title">{strings.customers.statementTitle}</h2>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
@@ -284,9 +288,26 @@ export function CustomerDetailPage() {
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
-                onClick={() => window.print()}
+                disabled={!statement || stmtLoading}
+                onClick={() => {
+                  if (!statement) return;
+                  try {
+                    exportCustomerStatementPdf({
+                      customer,
+                      statement,
+                      outstanding,
+                      fromDate,
+                      toDate,
+                      settings,
+                      currency,
+                    });
+                    showToast(strings.common.pdfSaved, 'success');
+                  } catch (err) {
+                    showToast(extractErrorMessage(err), 'error');
+                  }
+                }}
               >
-                <Printer size={15} />
+                <Download size={15} />
                 {strings.customers.printStatement}
               </button>
             </div>
@@ -364,7 +385,7 @@ export function CustomerDetailPage() {
               )}
             </>
           )}
-        </section>
+        </MotionSection>
       )}
 
       <CustomerFormSheet

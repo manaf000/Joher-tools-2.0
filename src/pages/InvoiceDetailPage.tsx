@@ -1,36 +1,50 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, Ban, CreditCard, MessageCircle, Printer, RotateCcw } from 'lucide-react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { ArrowLeft, Ban, CreditCard, Download, MessageCircle, RotateCcw, Trash2 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import { requireSupabase } from '../lib/supabase';
+import { exportInvoicePdf } from '../lib/pdfExport';
+import { deleteSalesDocument, isDeletePermissionError } from '../lib/salesDelete';
 import {
   extractErrorMessage,
   formatDisplayDate,
   formatMoney,
   formatNumber,
-  sanitizePhoneForWhatsApp,
 } from '../lib/format';
 import { strings } from '../constants/strings.en';
 import { getPermissions } from '../lib/permissions';
 import type { Invoice, LineItemRecord, Payment, PaymentMethod } from '../types/database';
 import { StatusBadge } from '../components/StatusBadge';
 import { ModalSheet } from '../components/ModalSheet';
+import { DeleteSalesModal } from '../components/DeleteSalesModal';
+import { MotionArticle, MotionDiv, MotionSection } from '../components/MotionCard';
+import { SlidingSegmented } from '../components/SlidingSegmented';
+import {
+  buildInvoiceWhatsAppUrl,
+  docTranslations,
+  formatDocDate,
+  type DocumentLanguage,
+} from '../lib/docLang';
 
 export function InvoiceDetailPage() {
   const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
   const { role, settings, currency, today } = useAuth();
   const { showToast } = useToast();
 
   const perms = getPermissions(role);
   const canRecordPayment = perms.canRecordPayment;
   const canVoidOrReverse = perms.canVoidOrReverse;
+  const canDelete = perms.canDeleteSales;
 
   const [invoice, setInvoice] = useState<Invoice | null>(null);
   const [items, setItems] = useState<LineItemRecord[]>([]);
   const [payments, setPayments] = useState<Payment[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [docLang, setDocLang] = useState<DocumentLanguage>('en');
+  const [pdfBusy, setPdfBusy] = useState(false);
   const seqRef = useRef(0);
 
   const [payOpen, setPayOpen] = useState(false);
@@ -51,6 +65,11 @@ export function InvoiceDetailPage() {
   const [reverseReason, setReverseReason] = useState('');
   const [reverseSubmitting, setReverseSubmitting] = useState(false);
   const [reverseError, setReverseError] = useState<string | null>(null);
+
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deletePermMissing, setDeletePermMissing] = useState(false);
 
   const loadInvoice = useCallback(async () => {
     if (!id) return;
@@ -115,7 +134,7 @@ export function InvoiceDetailPage() {
 
   if (error || !invoice) {
     return (
-      <div className="glass-card state-box">
+      <MotionDiv className="glass-card state-box" delay={0}>
         <p style={{ margin: 0, fontWeight: 700 }}>{error || 'Invoice not found'}</p>
         <div style={{ display: 'flex', gap: 10 }}>
           <Link to="/invoices" className="btn btn-secondary">
@@ -126,7 +145,7 @@ export function InvoiceDetailPage() {
             {strings.common.retry}
           </button>
         </div>
-      </div>
+      </MotionDiv>
     );
   }
 
@@ -135,16 +154,13 @@ export function InvoiceDetailPage() {
       ? 0
       : Math.max(0, Number(invoice.total) - Number(invoice.amount_paid));
   const isTaxInvoice = Boolean(settings?.tax_number && settings.tax_number.trim());
-  const customerPhoneDigits = sanitizePhoneForWhatsApp(invoice.customers?.phone);
-  const whatsappText = `Hello ${invoice.customers?.name || ''}, invoice ${invoice.invoice_number} for ${formatMoney(
-    invoice.total,
-    currency
-  )} is due on ${formatDisplayDate(invoice.due_date)}. Thank you - ${
-    settings?.business_name || strings.appName
-  }`;
-  const whatsappUrl = customerPhoneDigits
-    ? `https://wa.me/${customerPhoneDigits}?text=${encodeURIComponent(whatsappText)}`
-    : null;
+  const copy = docTranslations[docLang];
+  const whatsappUrl = buildInvoiceWhatsAppUrl({
+    invoice,
+    settings,
+    currency,
+    lang: docLang,
+  });
 
   const openPaymentModal = () => {
     setPayAmount(balanceDue.toFixed(2));
@@ -238,6 +254,22 @@ export function InvoiceDetailPage() {
     }
   };
 
+  const handleDeleteInvoice = async () => {
+    setDeleting(true);
+    setDeleteError(null);
+    setDeletePermMissing(false);
+    try {
+      await deleteSalesDocument('sale', invoice.id);
+      showToast('Invoice deleted', 'success');
+      navigate('/invoices', { replace: true });
+    } catch (err) {
+      setDeleteError(extractErrorMessage(err));
+      setDeletePermMissing(isDeletePermissionError(err));
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
       <div className="page-header no-print">
@@ -256,23 +288,53 @@ export function InvoiceDetailPage() {
           </div>
         </div>
 
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <button type="button" className="btn btn-secondary" onClick={() => window.print()}>
-            <Printer size={16} />
-            {strings.common.printSavePdf}
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <SlidingSegmented activeKey={docLang} role="group" aria-label="Document language">
+            <button
+              type="button"
+              className={`segmented-btn ${docLang === 'en' ? 'is-active' : ''}`}
+              onClick={() => setDocLang('en')}
+            >
+              Eng
+            </button>
+            <button
+              type="button"
+              className={`segmented-btn ${docLang === 'ar' ? 'is-active' : ''}`}
+              onClick={() => setDocLang('ar')}
+            >
+              Arb
+            </button>
+          </SlidingSegmented>
+
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={pdfBusy}
+            onClick={async () => {
+              setPdfBusy(true);
+              try {
+                await exportInvoicePdf({ invoice, items, settings, currency, lang: docLang });
+                showToast(strings.common.pdfSaved, 'success');
+              } catch (err) {
+                showToast(extractErrorMessage(err), 'error');
+              } finally {
+                setPdfBusy(false);
+              }
+            }}
+          >
+            <Download size={16} />
+            {pdfBusy ? strings.common.saving : strings.common.printSavePdf}
           </button>
 
-          {whatsappUrl && (
-            <a
-              href={whatsappUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="btn btn-secondary"
-            >
-              <MessageCircle size={16} />
-              {strings.sales.shareWhatsApp}
-            </a>
-          )}
+          <a
+            href={whatsappUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn btn-secondary"
+          >
+            <MessageCircle size={16} />
+            {strings.sales.shareWhatsApp}
+          </a>
 
           {canRecordPayment && invoice.status !== 'void' && balanceDue > 0 && (
             <button type="button" className="btn btn-primary" onClick={openPaymentModal}>
@@ -297,20 +359,36 @@ export function InvoiceDetailPage() {
                 {strings.sales.voidInvoice}
               </button>
             )}
+
+          {canDelete && (
+            <button
+              type="button"
+              className="btn-trash-subtle"
+              aria-label={`Delete ${invoice.invoice_number}`}
+              title={strings.common.delete}
+              onClick={() => {
+                setDeleteError(null);
+                setDeletePermMissing(false);
+                setDeleteOpen(true);
+              }}
+            >
+              <Trash2 size={16} />
+            </button>
+          )}
         </div>
       </div>
 
-      <article className="invoice-doc">
+      <MotionArticle className="invoice-doc" dir={docLang === 'ar' ? 'rtl' : 'ltr'} delay={0}>
         {invoice.status === 'void' && (
           <div className="void-watermark" aria-hidden="true">
-            VOID
+            {copy.voidStamp}
           </div>
         )}
 
         <div className="invoice-doc-header">
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
             <h2 style={{ margin: 0, fontSize: 26, fontWeight: 800, letterSpacing: '-0.02em' }}>
-              {isTaxInvoice ? strings.sales.taxInvoiceHeading : strings.sales.invoiceHeading}
+              {isTaxInvoice ? copy.taxInvoiceHeading : copy.invoiceHeading}
             </h2>
             <div style={{ fontWeight: 700, fontSize: 16 }}>
               {settings?.business_name || strings.appName}
@@ -322,27 +400,27 @@ export function InvoiceDetailPage() {
             </div>
             {settings?.tax_number && (
               <div className="caption" style={{ fontWeight: 700, color: 'var(--ink)' }}>
-                {strings.sales.trnLabel}: {settings.tax_number}
+                {copy.trnLabel}: {settings.tax_number}
               </div>
             )}
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 220 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16 }}>
-              <span className="caption">{strings.sales.invoiceNumber}</span>
+              <span className="caption">{copy.invoiceNumber}</span>
               <strong className="tabular">{invoice.invoice_number}</strong>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16 }}>
-              <span className="caption">{strings.sales.invoiceDate}</span>
-              <span className="tabular">{formatDisplayDate(invoice.invoice_date)}</span>
+              <span className="caption">{copy.invoiceDate}</span>
+              <span className="tabular">{formatDocDate(invoice.invoice_date, docLang)}</span>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16 }}>
-              <span className="caption">{strings.sales.dueDate}</span>
-              <span className="tabular">{formatDisplayDate(invoice.due_date)}</span>
+              <span className="caption">{copy.dueDate}</span>
+              <span className="tabular">{formatDocDate(invoice.due_date, docLang)}</span>
             </div>
             {invoice.po_reference && (
               <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16 }}>
-                <span className="caption">{strings.sales.poReference}</span>
+                <span className="caption">{copy.poReference}</span>
                 <span>{invoice.po_reference}</span>
               </div>
             )}
@@ -351,7 +429,7 @@ export function InvoiceDetailPage() {
 
         <div style={{ paddingBlock: 20, borderBottom: '1px solid var(--border-hairline)' }}>
           <div className="caption" style={{ fontWeight: 700, marginBottom: 4 }}>
-            {strings.sales.billTo}
+            {copy.billTo}
           </div>
           <div style={{ fontWeight: 700, fontSize: 16 }}>
             {invoice.customers ? (
@@ -372,7 +450,7 @@ export function InvoiceDetailPage() {
           )}
           {invoice.customers?.tax_number && (
             <div className="caption">
-              {strings.sales.trnLabel}: {invoice.customers.tax_number}
+              {copy.trnLabel}: {invoice.customers.tax_number}
             </div>
           )}
         </div>
@@ -382,11 +460,11 @@ export function InvoiceDetailPage() {
             <thead>
               <tr>
                 <th>#</th>
-                <th>{strings.sales.description}</th>
-                <th className="text-end">{strings.sales.qty}</th>
-                <th>{strings.sales.unit}</th>
-                <th className="text-end">{strings.sales.unitPrice}</th>
-                <th className="text-end">{strings.sales.lineTotal}</th>
+                <th>{copy.description}</th>
+                <th className="text-end">{copy.qty}</th>
+                <th>{copy.unit}</th>
+                <th className="text-end">{copy.unitPrice}</th>
+                <th className="text-end">{copy.lineTotal}</th>
               </tr>
             </thead>
             <tbody>
@@ -420,7 +498,7 @@ export function InvoiceDetailPage() {
             {settings?.bank_details && (
               <div>
                 <div className="caption" style={{ fontWeight: 700 }}>
-                  {strings.sales.bankDetails}
+                  {copy.bankDetails}
                 </div>
                 <div style={{ fontSize: 13, whiteSpace: 'pre-line' }}>{settings.bank_details}</div>
               </div>
@@ -428,43 +506,45 @@ export function InvoiceDetailPage() {
             {invoice.notes && (
               <div>
                 <div className="caption" style={{ fontWeight: 700 }}>
-                  {strings.common.notes}
+                  {copy.notes}
                 </div>
                 <div style={{ fontSize: 13, whiteSpace: 'pre-line' }}>{invoice.notes}</div>
               </div>
             )}
             {invoice.status === 'void' && invoice.void_reason && (
-              <div className="alert-banner alert-error">Void reason: {invoice.void_reason}</div>
+              <div className="alert-banner alert-error">
+                {copy.voidReason}: {invoice.void_reason}
+              </div>
             )}
           </div>
 
           <div className="invoice-totals-box">
             <div className="invoice-total-row">
-              <span>{strings.sales.subtotal}</span>
+              <span>{copy.subtotal}</span>
               <span className="tabular">{formatMoney(invoice.subtotal, currency)}</span>
             </div>
             {Number(invoice.discount_amount) > 0 && (
               <div className="invoice-total-row">
-                <span>{strings.sales.discount}</span>
+                <span>{copy.discount}</span>
                 <span className="tabular">-{formatMoney(invoice.discount_amount, currency)}</span>
               </div>
             )}
             <div className="invoice-total-row">
               <span>
-                {strings.sales.vat} ({formatNumber(invoice.vat_rate, 0)}%)
+                {copy.vat} ({formatNumber(invoice.vat_rate, 0)}%)
               </span>
               <span className="tabular">{formatMoney(invoice.vat_amount, currency)}</span>
             </div>
             <div className="invoice-total-row is-grand">
-              <span>{strings.sales.grandTotal}</span>
+              <span>{copy.grandTotal}</span>
               <span className="tabular">{formatMoney(invoice.total, currency)}</span>
             </div>
             <div className="invoice-total-row">
-              <span>{strings.sales.amountPaid}</span>
+              <span>{copy.amountPaid}</span>
               <span className="tabular">{formatMoney(invoice.amount_paid, currency)}</span>
             </div>
             <div className="invoice-total-row" style={{ fontWeight: 800 }}>
-              <span>{strings.sales.balanceDue}</span>
+              <span>{copy.balanceDue}</span>
               <span className="tabular">{formatMoney(balanceDue, currency)}</span>
             </div>
           </div>
@@ -484,10 +564,10 @@ export function InvoiceDetailPage() {
             {settings.invoice_footer}
           </div>
         )}
-      </article>
+      </MotionArticle>
 
       {canRecordPayment && (
-        <section className="glass-card no-print">
+        <MotionSection className="glass-card no-print" delay={0.08}>
           <div className="card-head-row" style={{ marginBlockEnd: 12 }}>
             <h2 className="card-title">{strings.sales.paymentsHeading}</h2>
             {invoice.status !== 'void' && balanceDue > 0 && (
@@ -560,7 +640,7 @@ export function InvoiceDetailPage() {
               })}
             </div>
           )}
-        </section>
+        </MotionSection>
       )}
 
       <ModalSheet
@@ -735,6 +815,30 @@ export function InvoiceDetailPage() {
           </div>
         </form>
       </ModalSheet>
+
+      <DeleteSalesModal
+        target={
+          deleteOpen
+            ? {
+                kind: 'sale',
+                id: invoice.id,
+                docNumber: invoice.invoice_number,
+                customerName: invoice.customers?.name || '—',
+                total: invoice.total,
+              }
+            : null
+        }
+        currency={currency}
+        deleting={deleting}
+        error={deleteError}
+        showSqlHelper={deletePermMissing}
+        onClose={() => {
+          setDeleteOpen(false);
+          setDeleteError(null);
+          setDeletePermMissing(false);
+        }}
+        onConfirm={() => void handleDeleteInvoice()}
+      />
     </div>
   );
 }

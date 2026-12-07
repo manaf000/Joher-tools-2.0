@@ -1,9 +1,9 @@
-export function formatMoney(amount: number | null | undefined, currency = 'AED'): string {
+export function formatMoney(amount: number | null | undefined, currency = 'YER'): string {
   const num = Number(amount ?? 0);
   const safe = Number.isFinite(num) ? num : 0;
-  const code = (currency || 'AED').toUpperCase();
+  const code = (currency || 'YER').toUpperCase();
   try {
-    return new Intl.NumberFormat('en-AE-u-nu-latn', {
+    return new Intl.NumberFormat('en-YE-u-nu-latn', {
       style: 'currency',
       currency: code,
       minimumFractionDigits: 2,
@@ -17,7 +17,7 @@ export function formatMoney(amount: number | null | undefined, currency = 'AED')
 export function formatNumber(value: number | null | undefined, decimals = 0): string {
   const num = Number(value ?? 0);
   const safe = Number.isFinite(num) ? num : 0;
-  return new Intl.NumberFormat('en-AE-u-nu-latn', {
+  return new Intl.NumberFormat('en-YE-u-nu-latn', {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
   }).format(safe);
@@ -25,12 +25,12 @@ export function formatNumber(value: number | null | undefined, decimals = 0): st
 
 export function formatMoneyParts(
   amount: number | null | undefined,
-  currency = 'AED'
+  currency = 'YER'
 ): { currency: string; value: string } {
   const num = Number(amount ?? 0);
   const safe = Number.isFinite(num) ? num : 0;
-  const code = (currency || 'AED').toUpperCase();
-  const value = new Intl.NumberFormat('en-AE-u-nu-latn', {
+  const code = (currency || 'YER').toUpperCase();
+  const value = new Intl.NumberFormat('en-YE-u-nu-latn', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   }).format(safe);

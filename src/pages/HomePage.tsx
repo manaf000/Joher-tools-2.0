@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { motion, useReducedMotion } from 'motion/react';
 import {
   ArrowUpRight,
   ClipboardList,
@@ -26,6 +27,8 @@ import { strings } from '../constants/strings.en';
 import { getPermissions } from '../lib/permissions';
 import type { DashboardData } from '../types/database';
 import { HeroSalesChart } from '../components/DashboardCharts';
+import { MotionDiv, MotionLink } from '../components/MotionCard';
+import { SlidingSegmented } from '../components/SlidingSegmented';
 
 type PeriodKey = 'today' | 'week' | 'month';
 
@@ -68,12 +71,12 @@ function StaffHomeView() {
           </p>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          <div className="glass-card" style={{ paddingBlock: 10, paddingInline: 18 }}>
+          <MotionDiv className="glass-card" style={{ paddingBlock: 10, paddingInline: 18 }} delay={0}>
             <span className="caption">{strings.dashboard.todaysSalesCount}: </span>
             <strong className="tabular" style={{ fontSize: 18 }}>
               {loading ? '—' : error ? '!' : formatNumber(todayCount ?? 0)}
             </strong>
-          </div>
+          </MotionDiv>
           <Link to="/sales/new" className="btn btn-primary">
             <Plus size={18} />
             {strings.nav.newSale}
@@ -91,7 +94,7 @@ function StaffHomeView() {
       )}
 
       <div className="chooser-grid">
-        <Link to="/sales/new" className="glass-card chooser-card">
+        <MotionLink to="/sales/new" className="glass-card chooser-card" delay={0.04}>
           <div className="card-head-row">
             <div className="state-icon">
               <ShoppingBag size={22} />
@@ -108,9 +111,9 @@ function StaffHomeView() {
               Register today&apos;s direct or credit sale.
             </p>
           </div>
-        </Link>
+        </MotionLink>
 
-        <Link to="/invoices" className="glass-card chooser-card">
+        <MotionLink to="/invoices" className="glass-card chooser-card" delay={0.08}>
           <div className="card-head-row">
             <div className="state-icon">
               <FileText size={22} />
@@ -127,9 +130,9 @@ function StaffHomeView() {
               View, print, and share customer invoices.
             </p>
           </div>
-        </Link>
+        </MotionLink>
 
-        <Link to="/sales?tab=quotes" className="glass-card chooser-card">
+        <MotionLink to="/sales?tab=quotes" className="glass-card chooser-card" delay={0.12}>
           <div className="card-head-row">
             <div className="state-icon">
               <FileCheck2 size={22} />
@@ -146,9 +149,9 @@ function StaffHomeView() {
               {strings.sales.kindQuoteDesc}
             </p>
           </div>
-        </Link>
+        </MotionLink>
 
-        <Link to="/sales?tab=orders" className="glass-card chooser-card">
+        <MotionLink to="/sales?tab=orders" className="glass-card chooser-card" delay={0.16}>
           <div className="card-head-row">
             <div className="state-icon">
               <ClipboardList size={22} />
@@ -165,7 +168,7 @@ function StaffHomeView() {
               {strings.sales.kindOrderDesc}
             </p>
           </div>
-        </Link>
+        </MotionLink>
       </div>
     </div>
   );
@@ -174,6 +177,21 @@ function StaffHomeView() {
 export function HomePage() {
   const { role, roleRow, user, currency, today } = useAuth();
   const perms = getPermissions(role);
+  const prefersReduced = useReducedMotion();
+
+  const cardMotion = (delay = 0) => ({
+    initial: prefersReduced ? false : { opacity: 0, y: 12 },
+    animate: { opacity: 1, y: 0 },
+    whileHover: prefersReduced
+      ? undefined
+      : {
+          y: -5,
+          transition: { type: 'spring' as const, stiffness: 360, damping: 24 },
+        },
+    transition: prefersReduced
+      ? { duration: 0 }
+      : { duration: 0.28, delay, ease: [0.16, 1, 0.3, 1] as const },
+  });
 
   const [period, setPeriod] = useState<PeriodKey>('month');
   const [showRangeInfo, setShowRangeInfo] = useState(false);
@@ -353,7 +371,7 @@ export function HomePage() {
             <SlidersHorizontal size={18} />
           </button>
 
-          <div className="segmented" role="group" aria-label="Dashboard period">
+          <SlidingSegmented activeKey={period} role="group" aria-label="Dashboard period">
             <button
               type="button"
               className={`segmented-btn ${period === 'today' ? 'is-active' : ''}`}
@@ -375,7 +393,7 @@ export function HomePage() {
             >
               {strings.dashboard.filterMonth}
             </button>
-          </div>
+          </SlidingSegmented>
 
           <button
             type="button"
@@ -439,7 +457,11 @@ export function HomePage() {
       {/* Top Bento Row */}
       <div className="bento-top">
         {/* Hero Chart + Monthly Sales Card */}
-        <section className="glass-card bento-hero-card" style={{ gap: 18 }}>
+        <motion.section
+          className="glass-card bento-hero-card"
+          style={{ gap: 18 }}
+          {...cardMotion(0)}
+        >
           <HeroSalesChart
             daily={chartDash?.daily || []}
             currency={currency}
@@ -500,12 +522,12 @@ export function HomePage() {
               </div>
             )}
           </div>
-        </section>
+        </motion.section>
 
         {/* Middle Column: 2x2 KPI Tiles (Revenue, Profit, Expenses, Loss) + Cash Position */}
         <div className="bento-middle-col">
           <div className="bento-two-tiles">
-            <section className="glass-card kpi-tile">
+            <motion.section className="glass-card kpi-tile" {...cardMotion(0.04)}>
               <div>
                 <h2 className="card-title">{strings.dashboard.revenue}</h2>
                 <span className="caption">{strings.dashboard.revenueNote}</span>
@@ -516,9 +538,9 @@ export function HomePage() {
                 </div>
                 {changeCopy && <p className="caption" style={{ margin: '4px 0 0' }}>{changeCopy}</p>}
               </div>
-            </section>
+            </motion.section>
 
-            <section className="glass-card kpi-tile">
+            <motion.section className="glass-card kpi-tile" {...cardMotion(0.08)}>
               <div>
                 <h2 className="card-title">{strings.dashboard.profit}</h2>
                 <span className="caption">{strings.dashboard.profitNote}</span>
@@ -528,9 +550,9 @@ export function HomePage() {
                   {dashLoading ? '—' : formatMoney(profitValue, currency)}
                 </div>
               </div>
-            </section>
+            </motion.section>
 
-            <section className="glass-card kpi-tile">
+            <motion.section className="glass-card kpi-tile" {...cardMotion(0.12)}>
               <div>
                 <h2 className="card-title">{strings.dashboard.expenses}</h2>
                 <span className="caption">{strings.dashboard.expensesNote}</span>
@@ -540,9 +562,9 @@ export function HomePage() {
                   {dashLoading ? '—' : formatMoney(dash?.expenses_total ?? 0, currency)}
                 </div>
               </div>
-            </section>
+            </motion.section>
 
-            <section className="glass-card kpi-tile">
+            <motion.section className="glass-card kpi-tile" {...cardMotion(0.16)}>
               <div>
                 <h2 className="card-title">{strings.dashboard.loss}</h2>
                 <span className="caption">{strings.dashboard.lossNote}</span>
@@ -552,10 +574,10 @@ export function HomePage() {
                   {dashLoading ? '—' : formatMoney(lossValue, currency)}
                 </div>
               </div>
-            </section>
+            </motion.section>
           </div>
 
-          <section className="glass-card bento-cash-card">
+          <motion.section className="glass-card bento-cash-card" {...cardMotion(0.2)}>
             <div className="card-head-row">
               <div>
                 <h2 className="card-title">{strings.dashboard.cashPosition}</h2>
@@ -575,12 +597,12 @@ export function HomePage() {
             <div className="bento-cash-value tabular">
               {dashLoading ? '—' : formatMoney(dash?.cash_position ?? 0, currency)}
             </div>
-          </section>
+          </motion.section>
         </div>
 
         {/* Right Stack: Open quotes, Open orders, Overdue invoices */}
         <div className="bento-right-stack">
-          <section className="glass-card stack-card">
+          <motion.section className="glass-card stack-card" {...cardMotion(0.08)}>
             <div>
               <h2 className="card-title">{strings.dashboard.openQuotes}</h2>
               <p className="caption tabular" style={{ margin: '4px 0 0' }}>
@@ -599,9 +621,9 @@ export function HomePage() {
                 <ArrowUpRight size={17} />
               </Link>
             </div>
-          </section>
+          </motion.section>
 
-          <section className="glass-card stack-card">
+          <motion.section className="glass-card stack-card" {...cardMotion(0.14)}>
             <div>
               <h2 className="card-title">{strings.dashboard.openOrders}</h2>
               <p className="caption tabular" style={{ margin: '4px 0 0' }}>
@@ -620,9 +642,9 @@ export function HomePage() {
                 <ArrowUpRight size={17} />
               </Link>
             </div>
-          </section>
+          </motion.section>
 
-          <section className="glass-card stack-card">
+          <motion.section className="glass-card stack-card" {...cardMotion(0.2)}>
             <div>
               <h2 className="card-title">{strings.dashboard.overdueInvoices}</h2>
               <p className="caption tabular" style={{ margin: '4px 0 0' }}>
@@ -641,7 +663,7 @@ export function HomePage() {
                 <ArrowUpRight size={17} />
               </Link>
             </div>
-          </section>
+          </motion.section>
         </div>
       </div>
     </div>

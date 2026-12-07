@@ -6,7 +6,9 @@ import { requireSupabase } from '../lib/supabase';
 import { extractErrorMessage, formatTimestamp } from '../lib/format';
 import { strings } from '../constants/strings.en';
 import { getPermissions } from '../lib/permissions';
+import { DELETE_PERMISSION_SQL } from '../lib/salesDelete';
 import type { AuditLog, RoleRow, UserRole } from '../types/database';
+import { MotionSection } from '../components/MotionCard';
 
 const COMMON_TIMEZONES = [
   'Asia/Dubai',
@@ -50,7 +52,7 @@ export function SettingsPage() {
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [taxNumber, setTaxNumber] = useState('');
-  const [currencyCode, setCurrencyCode] = useState('AED');
+  const [currencyCode, setCurrencyCode] = useState('YER');
   const [vatRate, setVatRate] = useState('5');
   const [tzInput, setTzInput] = useState('Asia/Dubai');
   const [invoicePrefix, setInvoicePrefix] = useState('INV-');
@@ -81,7 +83,8 @@ export function SettingsPage() {
     setPhone(settings.phone || '');
     setEmail(settings.email || '');
     setTaxNumber(settings.tax_number || '');
-    setCurrencyCode((settings.currency || 'AED').toUpperCase());
+    const rawCurrency = settings.currency?.trim().toUpperCase();
+    setCurrencyCode(!rawCurrency || rawCurrency === 'AED' ? 'YER' : rawCurrency);
     setVatRate(String(settings.vat_rate ?? 5));
     setTzInput(settings.timezone || 'Asia/Dubai');
     setInvoicePrefix(settings.invoice_prefix || '');
@@ -140,7 +143,7 @@ export function SettingsPage() {
     if (!isOwner) return;
     const cleanCurr = currencyCode.trim().toUpperCase();
     if (!/^[A-Z]{3}$/.test(cleanCurr)) {
-      showToast('Currency must be a 3-letter code (e.g. AED).', 'error');
+      showToast('Currency must be a 3-letter code (e.g. YER).', 'error');
       return;
     }
 
@@ -208,6 +211,15 @@ export function SettingsPage() {
     }
   };
 
+  const handleCopyDeleteSql = async () => {
+    try {
+      await navigator.clipboard.writeText(DELETE_PERMISSION_SQL);
+      showToast(strings.settings.sqlCopied, 'success');
+    } catch {
+      showToast('Could not copy to clipboard', 'error');
+    }
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
       <div className="page-header">
@@ -220,7 +232,7 @@ export function SettingsPage() {
         </div>
       )}
 
-      <section className="glass-card">
+      <MotionSection className="glass-card" delay={0}>
         <h2 className="card-title" style={{ marginBlockEnd: 16 }}>
           {strings.settings.businessSection}
         </h2>
@@ -447,11 +459,11 @@ export function SettingsPage() {
             </div>
           )}
         </form>
-      </section>
+      </MotionSection>
 
       {isOwner && (
         <>
-          <section className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <MotionSection className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }} delay={0.08}>
             <h2 className="card-title">{strings.settings.teamSection}</h2>
             <p className="caption" style={{ fontSize: 13, margin: 0 }}>
               {strings.settings.teamNote}
@@ -559,9 +571,30 @@ export function SettingsPage() {
                 })}
               </div>
             )}
-          </section>
+          </MotionSection>
 
-          <section className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <MotionSection className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }} delay={0.14}>
+            <h2 className="card-title">Delete permissions (SQL)</h2>
+            <p className="caption" style={{ fontSize: 13, margin: 0 }}>
+              If deleting invoices, sales, quotes, or orders is blocked by Supabase database policies, run this once in the Supabase SQL Editor:
+            </p>
+            <div>
+              <pre className="code-box" style={{ margin: 0, maxHeight: 190 }}>
+                {DELETE_PERMISSION_SQL}
+              </pre>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => void handleCopyDeleteSql()}
+                style={{ marginTop: 8 }}
+              >
+                <Copy size={14} />
+                {strings.settings.copySql}
+              </button>
+            </div>
+          </MotionSection>
+
+          <MotionSection className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }} delay={0.18}>
             <h2 className="card-title">{strings.settings.auditSection}</h2>
 
             {auditLoading ? (
@@ -594,7 +627,7 @@ export function SettingsPage() {
                 ))}
               </div>
             )}
-          </section>
+          </MotionSection>
         </>
       )}
     </div>

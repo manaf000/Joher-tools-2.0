@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, ArrowLeft, Plus, Trash2, X } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, ChevronDown, ChevronRight, Plus, Trash2 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import { requireSupabase } from '../lib/supabase';
@@ -9,6 +9,9 @@ import { strings } from '../constants/strings.en';
 import { getPermissions } from '../lib/permissions';
 import type { Customer, PaymentMethod, Tool } from '../types/database';
 import { CustomerFormSheet } from './CustomersPage';
+import { ToolFormSheet } from './ToolsPage';
+import { MotionSection } from '../components/MotionCard';
+import { SlidingSegmented } from '../components/SlidingSegmented';
 
 type SaleKind = 'quote' | 'order' | 'direct' | 'credit';
 
@@ -28,9 +31,24 @@ function makeEmptyLine(): LineDraft {
     tool_id: null,
     linkedToolName: null,
     description: '',
-    quantity: '1',
+    quantity: '',
     unit: 'pcs',
-    unit_price: '0',
+    unit_price: '',
+  };
+}
+
+function applyToolToLine(item: LineDraft, tool: Tool): LineDraft {
+  const currentQty = Number(item.quantity);
+  const nextQty =
+    item.tool_id && Number.isFinite(currentQty) && currentQty > 0 ? item.quantity : '1';
+  return {
+    ...item,
+    tool_id: tool.id,
+    linkedToolName: tool.name,
+    description: tool.name,
+    unit: tool.unit || 'pcs',
+    unit_price: String(tool.sell_price ?? 0),
+    quantity: nextQty,
   };
 }
 
@@ -74,8 +92,8 @@ function NewSaleFormInner({ initialKind }: { initialKind: SaleKind }) {
   const [custLoading, setCustLoading] = useState(true);
   const [custError, setCustError] = useState<string | null>(null);
 
-  const [customerSearch, setCustomerSearch] = useState('');
-  const [customerDropdownOpen, setCustomerDropdownOpen] = useState(false);
+  const [customerName, setCustomerName] = useState('');
+  const [showCustomerOptions, setShowCustomerOptions] = useState(false);
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
   const [customerOutstanding, setCustomerOutstanding] = useState<number>(0);
 
@@ -98,9 +116,10 @@ function NewSaleFormInner({ initialKind }: { initialKind: SaleKind }) {
   const [notes, setNotes] = useState('');
 
   const [lines, setLines] = useState<LineDraft[]>([makeEmptyLine()]);
-  const [activeToolLineKey, setActiveToolLineKey] = useState<string | null>(null);
-  const [toolSuggestions, setToolSuggestions] = useState<Tool[]>([]);
-  const toolSearchSeqRef = useRef(0);
+  const [tools, setTools] = useState<Tool[]>([]);
+  const [toolsLoading, setToolsLoading] = useState(true);
+  const [toolsError, setToolsError] = useState<string | null>(null);
+  const [addToolOpen, setAddToolOpen] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
   const submitLockRef = useRef(false);
@@ -123,7 +142,7 @@ function NewSaleFormInner({ initialKind }: { initialKind: SaleKind }) {
         const match = list.find((c) => c.id === preselectedCustomerId);
         if (match) {
           setSelectedCustomer(match);
-          setCustomerSearch(match.name);
+          setCustomerName(match.name);
         }
       }
     } catch (err) {
@@ -137,18 +156,30 @@ function NewSaleFormInner({ initialKind }: { initialKind: SaleKind }) {
     void loadCustomersList();
   }, [loadCustomersList]);
 
+  const matchedCustomer = useMemo(() => {
+    if (
+      selectedCustomer &&
+      selectedCustomer.name.trim().toLowerCase() === customerName.trim().toLowerCase()
+    ) {
+      return selectedCustomer;
+    }
+    const q = customerName.trim().toLowerCase();
+    if (!q) return null;
+    return customers.find((c) => c.name.trim().toLowerCase() === q) ?? null;
+  }, [selectedCustomer, customerName, customers]);
+
   useEffect(() => {
     if (secondDateManual) return;
     if (saleKind === 'quote') {
       setSecondDate(addDaysYMD(docDate, 30));
     } else if (saleKind === 'credit') {
-      const terms = selectedCustomer?.payment_terms_days ?? settings?.payment_terms_days ?? 30;
+      const terms = matchedCustomer?.payment_terms_days ?? settings?.payment_terms_days ?? 30;
       setSecondDate(addDaysYMD(docDate, terms));
     }
-  }, [saleKind, selectedCustomer, docDate, settings?.payment_terms_days, secondDateManual]);
+  }, [saleKind, matchedCustomer, docDate, settings?.payment_terms_days, secondDateManual]);
 
   useEffect(() => {
-    if (!selectedCustomer || saleKind !== 'credit') {
+    if (!matchedCustomer || saleKind !== 'credit') {
       setCustomerOutstanding(0);
       return;
     }
@@ -156,7 +187,7 @@ function NewSaleFormInner({ initialKind }: { initialKind: SaleKind }) {
     const sb = requireSupabase();
     sb.from('invoices')
       .select('total, amount_paid')
-      .eq('customer_id', selectedCustomer.id)
+      .eq('customer_id', matchedCustomer.id)
       .in('status', ['unpaid', 'partial'])
       .then(({ data }) => {
         if (!active) return;
@@ -169,40 +200,52 @@ function NewSaleFormInner({ initialKind }: { initialKind: SaleKind }) {
     return () => {
       active = false;
     };
-  }, [selectedCustomer, saleKind]);
+  }, [matchedCustomer, saleKind]);
 
-  const filteredCustomers = useMemo(() => {
-    const q = customerSearch.trim().toLowerCase();
-    if (!q) return customers.slice(0, 20);
-    return customers.filter((c) => c.name.toLowerCase().includes(q)).slice(0, 20);
-  }, [customers, customerSearch]);
-
-  const searchToolsForLine = useCallback((lineKey: string, text: string) => {
-    setActiveToolLineKey(lineKey);
-    const q = text.trim();
-    if (!q) {
-      setToolSuggestions([]);
-      return;
+  const loadToolsList = useCallback(async () => {
+    setToolsLoading(true);
+    setToolsError(null);
+    try {
+      const sb = requireSupabase();
+      const { data, error } = await sb
+        .from('tools')
+        .select('*')
+        .eq('is_active', true)
+        .order('name', { ascending: true })
+        .range(0, 999);
+      if (error) throw error;
+      setTools((data as Tool[]) || []);
+    } catch (err) {
+      setToolsError(extractErrorMessage(err));
+    } finally {
+      setToolsLoading(false);
     }
-    const seq = ++toolSearchSeqRef.current;
-    window.setTimeout(async () => {
-      if (seq !== toolSearchSeqRef.current) return;
-      try {
-        const sb = requireSupabase();
-        const pattern = `%${q}%`;
-        const { data } = await sb
-          .from('tools')
-          .select('*')
-          .eq('is_active', true)
-          .or(`name.ilike.${pattern},sku.ilike.${pattern}`)
-          .limit(8);
-        if (seq !== toolSearchSeqRef.current) return;
-        setToolSuggestions((data as Tool[]) || []);
-      } catch {
-        if (seq === toolSearchSeqRef.current) setToolSuggestions([]);
-      }
-    }, 180);
   }, []);
+
+  useEffect(() => {
+    void loadToolsList();
+  }, [loadToolsList]);
+
+  const handleSelectItemForLine = (lineKey: string, toolId: string) => {
+    const picked = tools.find((t) => t.id === toolId) || null;
+    setLines((prev) =>
+      prev.map((item) => {
+        if (item.key !== lineKey) return item;
+        if (!picked) {
+          return {
+            ...item,
+            tool_id: null,
+            linkedToolName: null,
+            description: '',
+            quantity: '',
+            unit: 'pcs',
+            unit_price: '',
+          };
+        }
+        return applyToolToLine(item, picked);
+      })
+    );
+  };
 
   const vatRate = Number(settings?.vat_rate ?? 5);
   const preview = useMemo(() => {
@@ -219,10 +262,10 @@ function NewSaleFormInner({ initialKind }: { initialKind: SaleKind }) {
     return { subtotal, discount, vat, total };
   }, [lines, discountAmount, vatRate]);
 
-  const creditLimit = Number(selectedCustomer?.credit_limit || 0);
+  const creditLimit = Number(matchedCustomer?.credit_limit || 0);
   const projectedOutstanding = customerOutstanding + preview.total;
   const exceedsCreditLimit = Boolean(
-    saleKind === 'credit' && selectedCustomer && creditLimit > 0 && projectedOutstanding > creditLimit
+    saleKind === 'credit' && matchedCustomer && creditLimit > 0 && projectedOutstanding > creditLimit
   );
 
   const pageTitle =
@@ -246,8 +289,9 @@ function NewSaleFormInner({ initialKind }: { initialKind: SaleKind }) {
     if (submitLockRef.current) return;
     setFormError(null);
 
-    if (!selectedCustomer) {
-      setFormError('Please select a customer.');
+    const trimmedCustomerName = customerName.trim();
+    if (!trimmedCustomerName) {
+      setFormError('Please enter a customer name.');
       return;
     }
 
@@ -269,8 +313,8 @@ function NewSaleFormInner({ initialKind }: { initialKind: SaleKind }) {
       const desc = l.description.trim();
       const qty = Number(l.quantity);
       const price = Number(l.unit_price);
-      if (!desc) {
-        setFormError(`Line ${i + 1}: description is required.`);
+      if (!l.tool_id || !desc) {
+        setFormError(`Line ${i + 1}: please select an item.`);
         return;
       }
       if (!Number.isFinite(qty) || qty <= 0) {
@@ -305,9 +349,28 @@ function NewSaleFormInner({ initialKind }: { initialKind: SaleKind }) {
     try {
       const sb = requireSupabase();
 
+      let customerId = matchedCustomer?.id;
+      if (!customerId) {
+        const { data: createdCust, error: createCustErr } = await sb
+          .from('customers')
+          .insert({
+            name: trimmedCustomerName,
+            credit_limit: 0,
+            payment_terms_days: settings?.payment_terms_days ?? 30,
+            is_active: true,
+          })
+          .select('*')
+          .single();
+        if (createCustErr) throw createCustErr;
+        const savedCust = createdCust as Customer;
+        customerId = savedCust.id;
+        setCustomers((prev) => [...prev, savedCust].sort((a, b) => a.name.localeCompare(b.name)));
+        setSelectedCustomer(savedCust);
+      }
+
       if (saleKind === 'quote') {
         const { data: quoteId, error } = await sb.rpc('create_quote', {
-          p_customer_id: selectedCustomer.id,
+          p_customer_id: customerId,
           p_items: parsedItems,
           p_quote_date: docDate || null,
           p_valid_until: secondDate || null,
@@ -319,7 +382,7 @@ function NewSaleFormInner({ initialKind }: { initialKind: SaleKind }) {
         navigate(`/sales/quote/${quoteId}`);
       } else if (saleKind === 'order') {
         const { data: orderId, error } = await sb.rpc('create_order', {
-          p_customer_id: selectedCustomer.id,
+          p_customer_id: customerId,
           p_items: parsedItems,
           p_order_date: docDate || null,
           p_expected_date: secondDate || null,
@@ -336,7 +399,7 @@ function NewSaleFormInner({ initialKind }: { initialKind: SaleKind }) {
             ? [notes.trim(), `Payment ref: ${paymentRef.trim()}`].filter(Boolean).join('\n')
             : notes.trim();
         const { data: invoiceId, error } = await sb.rpc('create_invoice', {
-          p_customer_id: selectedCustomer.id,
+          p_customer_id: customerId,
           p_items: parsedItems,
           p_invoice_date: docDate || null,
           p_due_date: saleKind === 'credit' ? secondDate || null : docDate || null,
@@ -380,7 +443,7 @@ function NewSaleFormInner({ initialKind }: { initialKind: SaleKind }) {
         </div>
 
         {!isDocMode && (
-          <div className="segmented" role="group" aria-label={strings.sales.saleType}>
+          <SlidingSegmented activeKey={saleKind} role="group" aria-label={strings.sales.saleType}>
             <button
               type="button"
               className={`segmented-btn ${saleKind === 'direct' ? 'is-active' : ''}`}
@@ -401,7 +464,7 @@ function NewSaleFormInner({ initialKind }: { initialKind: SaleKind }) {
             >
               {strings.sales.kindCredit}
             </button>
-          </div>
+          </SlidingSegmented>
         )}
       </div>
 
@@ -412,7 +475,7 @@ function NewSaleFormInner({ initialKind }: { initialKind: SaleKind }) {
           </div>
         )}
 
-        {saleKind === 'credit' && selectedCustomer && (
+        {saleKind === 'credit' && matchedCustomer && (
           <div className="alert-banner alert-info" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
             <span>
               {strings.sales.currentBalanceInfo}:{' '}
@@ -439,26 +502,12 @@ function NewSaleFormInner({ initialKind }: { initialKind: SaleKind }) {
           </div>
         )}
 
-        <section className="glass-card form-grid">
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              flexWrap: 'wrap',
-              gap: 10,
-            }}
-          >
-            <h2 className="card-title">{strings.sales.customer}</h2>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => setAddCustOpen(true)}
-            >
-              <Plus size={15} />
-              {strings.sales.addNewCustomer}
-            </button>
-          </div>
+        <MotionSection
+          className="glass-card form-grid"
+          style={{ position: 'relative', zIndex: 3 }}
+          delay={0}
+        >
+          <h2 className="card-title">{strings.sales.customer}</h2>
 
           {custError && (
             <div className="alert-banner alert-error" style={{ justifyContent: 'space-between' }}>
@@ -473,50 +522,98 @@ function NewSaleFormInner({ initialKind }: { initialKind: SaleKind }) {
             </div>
           )}
 
-          <div className="field autocomplete-wrap">
-            <label className="field-label" htmlFor="sale-customer-search">
-              {strings.sales.selectCustomer} *
+          <div className="field">
+            <label className="field-label" htmlFor="sale-customer-name">
+              {strings.sales.customerName} *
             </label>
             <input
-              id="sale-customer-search"
+              id="sale-customer-name"
               type="text"
               className="input"
-              placeholder={custLoading ? strings.common.loading : strings.sales.searchCustomer}
-              value={customerSearch}
-              onFocus={() => setCustomerDropdownOpen(true)}
+              placeholder={strings.sales.customerNamePlaceholder}
+              value={customerName}
               onChange={(e) => {
-                setCustomerSearch(e.target.value);
-                setSelectedCustomer(null);
-                setCustomerDropdownOpen(true);
+                const next = e.target.value;
+                setCustomerName(next);
+                if (
+                  selectedCustomer &&
+                  next.trim().toLowerCase() !== selectedCustomer.name.trim().toLowerCase()
+                ) {
+                  setSelectedCustomer(null);
+                }
               }}
+              required
             />
 
-            {customerDropdownOpen && !custLoading && (
-              <div className="autocomplete-menu">
-                {filteredCustomers.length === 0 ? (
-                  <div className="caption" style={{ padding: 10 }}>
-                    {strings.common.noResults}
-                  </div>
-                ) : (
-                  filteredCustomers.map((c) => (
-                    <button
-                      key={c.id}
-                      type="button"
-                      className="autocomplete-option"
-                      onClick={() => {
-                        setSelectedCustomer(c);
-                        setCustomerSearch(c.name);
-                        setCustomerDropdownOpen(false);
+            <div style={{ marginTop: 6 }}>
+              <button
+                type="button"
+                className="caption"
+                aria-expanded={showCustomerOptions}
+                onClick={() => setShowCustomerOptions((v) => !v)}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  background: 'transparent',
+                  border: 'none',
+                  padding: '2px 0',
+                  cursor: 'pointer',
+                  fontFamily: 'inherit',
+                  fontSize: 12.5,
+                  fontWeight: 600,
+                }}
+              >
+                {showCustomerOptions ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                {strings.sales.rareCustomerOptions}
+              </button>
+
+              {showCustomerOptions && (
+                <div
+                  style={{
+                    marginTop: 8,
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                    gap: 8,
+                  }}
+                >
+                  <select
+                    className="select"
+                    aria-label={strings.sales.selectCustomer}
+                    style={{ flex: '1 1 200px', minHeight: 38, fontSize: 13 }}
+                    value={matchedCustomer?.id || ''}
+                    disabled={custLoading}
+                    onChange={(e) => {
+                      const picked = customers.find((c) => c.id === e.target.value) || null;
+                      setSelectedCustomer(picked);
+                      if (picked) {
+                        setCustomerName(picked.name);
                         setSecondDateManual(false);
-                      }}
-                    >
-                      <span style={{ fontWeight: 600 }}>{c.name}</span>
-                      <span className="caption">{c.city || c.phone || ''}</span>
-                    </button>
-                  ))
-                )}
-              </div>
-            )}
+                      }
+                    }}
+                  >
+                    <option value="">
+                      {custLoading ? strings.common.loading : strings.sales.selectSavedCustomer}
+                    </option>
+                    {customers.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                        {c.city ? ` (${c.city})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => setAddCustOpen(true)}
+                  >
+                    <Plus size={14} />
+                    {strings.sales.addNewCustomer}
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="form-grid form-grid-3">
@@ -644,52 +741,64 @@ function NewSaleFormInner({ initialKind }: { initialKind: SaleKind }) {
               </div>
             )}
           </div>
-        </section>
+        </MotionSection>
 
-        <section className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+        <MotionSection
+          className="glass-card"
+          style={{ display: 'flex', flexDirection: 'column', gap: 14, position: 'relative', zIndex: 2 }}
+          delay={0.06}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <h2 className="card-title">{strings.sales.lineItems}</h2>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => setLines((prev) => [...prev, makeEmptyLine()])}
-            >
-              <Plus size={15} />
-              {strings.sales.addLine}
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setAddToolOpen(true)}
+              >
+                <Plus size={15} />
+                {strings.sales.createItem}
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setLines((prev) => [...prev, makeEmptyLine()])}
+              >
+                <Plus size={15} />
+                {strings.sales.addLine}
+              </button>
+            </div>
           </div>
+
+          {toolsError && (
+            <div className="alert-banner alert-error" style={{ justifyContent: 'space-between' }}>
+              <span>{toolsError}</span>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => void loadToolsList()}
+              >
+                {strings.common.retry}
+              </button>
+            </div>
+          )}
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             {lines.map((line, index) => {
               const linePreview =
                 (Number(line.quantity || 0) || 0) * (Number(line.unit_price || 0) || 0);
+              const matchedTool = line.tool_id
+                ? tools.find((t) => t.id === line.tool_id) ?? null
+                : null;
               return (
                 <div key={line.key} className="nested-tile form-grid">
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <span className="caption" style={{ fontWeight: 700 }}>
                       Line {index + 1}
-                      {line.linkedToolName
-                        ? ` · ${strings.sales.linkedTool}: ${line.linkedToolName}`
-                        : ''}
+                      {matchedTool?.sku ? ` · ${matchedTool.sku}` : ''}
+                      {matchedTool?.brand ? ` · ${matchedTool.brand}` : ''}
                     </span>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      {line.tool_id && (
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() =>
-                            setLines((prev) =>
-                              prev.map((item) =>
-                                item.key === line.key
-                                  ? { ...item, tool_id: null, linkedToolName: null }
-                                  : item
-                              )
-                            )
-                          }
-                        >
-                          <X size={14} /> Unlink
-                        </button>
-                      )}
                       {lines.length > 1 && (
                         <button
                           type="button"
@@ -705,73 +814,32 @@ function NewSaleFormInner({ initialKind }: { initialKind: SaleKind }) {
                     </div>
                   </div>
 
-                  <div className="field autocomplete-wrap">
-                    <label className="field-label" htmlFor={`line-desc-${line.key}`}>
-                      {strings.sales.description} *
+                  <div className="field">
+                    <label className="field-label" htmlFor={`line-item-${line.key}`}>
+                      {strings.sales.selectItem} *
                     </label>
-                    <input
-                      id={`line-desc-${line.key}`}
-                      type="text"
-                      className="input"
-                      placeholder={strings.sales.descriptionPlaceholder}
-                      value={line.description}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setLines((prev) =>
-                          prev.map((item) =>
-                            item.key === line.key ? { ...item, description: val } : item
-                          )
-                        );
-                        searchToolsForLine(line.key, val);
-                      }}
-                      onBlur={() => {
-                        window.setTimeout(() => {
-                          if (activeToolLineKey === line.key) {
-                            setActiveToolLineKey(null);
-                          }
-                        }, 180);
-                      }}
+                    <select
+                      id={`line-item-${line.key}`}
+                      className="select"
+                      value={line.tool_id || ''}
+                      disabled={toolsLoading}
+                      onChange={(e) => handleSelectItemForLine(line.key, e.target.value)}
                       required
-                    />
-
-                    {activeToolLineKey === line.key && toolSuggestions.length > 0 && (
-                      <div className="autocomplete-menu">
-                        {toolSuggestions.map((t) => (
-                          <button
-                            key={t.id}
-                            type="button"
-                            className="autocomplete-option"
-                            onMouseDown={(e) => {
-                              e.preventDefault();
-                              setLines((prev) =>
-                                prev.map((item) =>
-                                  item.key === line.key
-                                    ? {
-                                        ...item,
-                                        tool_id: t.id,
-                                        linkedToolName: t.name,
-                                        description: t.name,
-                                        unit: t.unit || item.unit || 'pcs',
-                                        unit_price: String(t.sell_price ?? 0),
-                                      }
-                                    : item
-                                )
-                              );
-                              setActiveToolLineKey(null);
-                              setToolSuggestions([]);
-                            }}
-                          >
-                            <span>
-                              <strong>{t.name}</strong>
-                              {t.sku ? <span className="caption"> · {t.sku}</span> : null}
-                            </span>
-                            <span className="caption tabular">
-                              {formatMoney(t.sell_price, currency)}
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
+                    >
+                      <option value="">
+                        {toolsLoading
+                          ? strings.common.loading
+                          : tools.length === 0
+                            ? strings.sales.noItemsYet
+                            : strings.sales.selectItemPlaceholder}
+                      </option>
+                      {tools.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name}
+                          {t.sku ? ` (${t.sku})` : ''} — {formatMoney(t.sell_price, currency)}
+                        </option>
+                      ))}
+                    </select>
                   </div>
 
                   <div className="form-grid form-grid-3">
@@ -849,9 +917,13 @@ function NewSaleFormInner({ initialKind }: { initialKind: SaleKind }) {
               );
             })}
           </div>
-        </section>
+        </MotionSection>
 
-        <section className="glass-card form-grid form-grid-2">
+        <MotionSection
+          className="glass-card form-grid form-grid-2"
+          style={{ position: 'relative', zIndex: 1 }}
+          delay={0.12}
+        >
           <div className="form-grid">
             <div className="field">
               <label className="field-label" htmlFor="sale-discount">
@@ -912,7 +984,7 @@ function NewSaleFormInner({ initialKind }: { initialKind: SaleKind }) {
               {submitting ? strings.common.saving : submitLabel}
             </button>
           </div>
-        </section>
+        </MotionSection>
       </form>
 
       <CustomerFormSheet
@@ -923,8 +995,26 @@ function NewSaleFormInner({ initialKind }: { initialKind: SaleKind }) {
         onSaved={(saved) => {
           setCustomers((prev) => [...prev, saved].sort((a, b) => a.name.localeCompare(b.name)));
           setSelectedCustomer(saved);
-          setCustomerSearch(saved.name);
+          setCustomerName(saved.name);
           setSecondDateManual(false);
+          setShowCustomerOptions(false);
+        }}
+      />
+
+      <ToolFormSheet
+        open={addToolOpen}
+        editing={null}
+        title={strings.sales.createItem}
+        onClose={() => setAddToolOpen(false)}
+        onSaved={(saved) => {
+          setTools((prev) => [...prev, saved].sort((a, b) => a.name.localeCompare(b.name)));
+          setLines((prev) => {
+            const emptyIdx = prev.findIndex((l) => !l.tool_id);
+            if (emptyIdx !== -1) {
+              return prev.map((l, idx) => (idx === emptyIdx ? applyToolToLine(l, saved) : l));
+            }
+            return [...prev, applyToolToLine(makeEmptyLine(), saved)];
+          });
         }}
       />
     </div>

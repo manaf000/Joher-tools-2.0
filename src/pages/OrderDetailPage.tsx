@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Ban, CreditCard, FileText } from 'lucide-react';
+import { ArrowLeft, Ban, CreditCard, Download, FileText, Trash2 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import { requireSupabase } from '../lib/supabase';
+import { exportOrderPdf } from '../lib/pdfExport';
+import { deleteSalesDocument, isDeletePermissionError } from '../lib/salesDelete';
 import {
   addDaysYMD,
   extractErrorMessage,
@@ -16,6 +18,8 @@ import { getPermissions } from '../lib/permissions';
 import type { LineItemRecord, Order, PaymentMethod } from '../types/database';
 import { OrderStatusBadge } from '../components/StatusBadge';
 import { ModalSheet } from '../components/ModalSheet';
+import { DeleteSalesModal } from '../components/DeleteSalesModal';
+import { MotionArticle, MotionDiv } from '../components/MotionCard';
 
 export function OrderDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -26,6 +30,7 @@ export function OrderDetailPage() {
   const perms = getPermissions(role);
   const canInvoice = perms.canManageSalesDocs;
   const canCancel = perms.canCancelOrder;
+  const canDelete = perms.canDeleteSales;
 
   const [order, setOrder] = useState<Order | null>(null);
   const [items, setItems] = useState<LineItemRecord[]>([]);
@@ -44,6 +49,11 @@ export function OrderDetailPage() {
   const [submitting, setSubmitting] = useState(false);
   const submitLockRef = useRef(false);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deletePermMissing, setDeletePermMissing] = useState(false);
 
   const loadOrder = useCallback(async () => {
     if (!id) return;
@@ -97,7 +107,7 @@ export function OrderDetailPage() {
 
   if (error || !order) {
     return (
-      <div className="glass-card state-box">
+      <MotionDiv className="glass-card state-box" delay={0}>
         <p style={{ margin: 0, fontWeight: 700 }}>{error || 'Order not found'}</p>
         <div style={{ display: 'flex', gap: 10 }}>
           <Link to="/sales?tab=orders" className="btn btn-secondary">
@@ -108,7 +118,7 @@ export function OrderDetailPage() {
             {strings.common.retry}
           </button>
         </div>
-      </div>
+      </MotionDiv>
     );
   }
 
@@ -166,6 +176,22 @@ export function OrderDetailPage() {
     }
   };
 
+  const handleDeleteOrder = async () => {
+    setDeleting(true);
+    setDeleteError(null);
+    setDeletePermMissing(false);
+    try {
+      await deleteSalesDocument('order', order.id);
+      showToast('Order deleted', 'success');
+      navigate('/sales?tab=orders', { replace: true });
+    } catch (err) {
+      setDeleteError(extractErrorMessage(err));
+      setDeletePermMissing(isDeletePermissionError(err));
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
       <div className="page-header">
@@ -180,6 +206,22 @@ export function OrderDetailPage() {
         </div>
 
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => {
+              try {
+                exportOrderPdf({ order, items, settings, currency });
+                showToast(strings.common.pdfSaved, 'success');
+              } catch (err) {
+                showToast(extractErrorMessage(err), 'error');
+              }
+            }}
+          >
+            <Download size={16} />
+            {strings.common.printSavePdf}
+          </button>
+
           {order.invoice_id && (
             <Link to={`/invoices/${order.invoice_id}`} className="btn btn-primary">
               <FileText size={16} />
@@ -229,10 +271,26 @@ export function OrderDetailPage() {
               {strings.sales.cancelOrder}
             </button>
           )}
+
+          {canDelete && (
+            <button
+              type="button"
+              className="btn-trash-subtle"
+              aria-label={`Delete ${order.order_number}`}
+              title={strings.common.delete}
+              onClick={() => {
+                setDeleteError(null);
+                setDeletePermMissing(false);
+                setDeleteOpen(true);
+              }}
+            >
+              <Trash2 size={16} />
+            </button>
+          )}
         </div>
       </div>
 
-      <article className="invoice-doc">
+      <MotionArticle className="invoice-doc" delay={0}>
         <div className="invoice-doc-header">
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
             <h2 style={{ margin: 0, fontSize: 24, fontWeight: 800 }}>
@@ -357,7 +415,7 @@ export function OrderDetailPage() {
             </div>
           </div>
         </div>
-      </article>
+      </MotionArticle>
 
       <ModalSheet
         open={Boolean(convertKind)}
@@ -451,6 +509,30 @@ export function OrderDetailPage() {
           </div>
         </form>
       </ModalSheet>
+
+      <DeleteSalesModal
+        target={
+          deleteOpen
+            ? {
+                kind: 'order',
+                id: order.id,
+                docNumber: order.order_number,
+                customerName: order.customers?.name || '—',
+                total: order.total,
+              }
+            : null
+        }
+        currency={currency}
+        deleting={deleting}
+        error={deleteError}
+        showSqlHelper={deletePermMissing}
+        onClose={() => {
+          setDeleteOpen(false);
+          setDeleteError(null);
+          setDeletePermMissing(false);
+        }}
+        onConfirm={() => void handleDeleteOrder()}
+      />
     </div>
   );
 }

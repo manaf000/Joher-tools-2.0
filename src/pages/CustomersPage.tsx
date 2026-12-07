@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { AlertTriangle, Edit3, Plus, Search, Users } from 'lucide-react';
+import { AlertTriangle, CreditCard, Edit3, Plus, Search, Users } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import { requireSupabase } from '../lib/supabase';
@@ -9,6 +9,8 @@ import { strings } from '../constants/strings.en';
 import { getPermissions } from '../lib/permissions';
 import type { Customer } from '../types/database';
 import { ModalSheet } from '../components/ModalSheet';
+import { MotionDiv, MotionSection } from '../components/MotionCard';
+import { SlidingSegmented } from '../components/SlidingSegmented';
 
 interface CustomerFormState {
   name: string;
@@ -332,6 +334,7 @@ export function CustomersPage() {
 
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [balances, setBalances] = useState<Record<string, number>>({});
+  const [dueFilter, setDueFilter] = useState<'all' | 'due'>('all');
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -409,17 +412,37 @@ export function CustomersPage() {
         </button>
       </div>
 
-      <section className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-        <div className="search-box">
-          <Search size={18} className="search-box-icon" />
-          <input
-            type="search"
-            className="input"
-            placeholder={strings.customers.searchPlaceholder}
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            aria-label={strings.customers.searchPlaceholder}
-          />
+      <MotionSection className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+          <div className="search-box">
+            <Search size={18} className="search-box-icon" />
+            <input
+              type="search"
+              className="input"
+              placeholder={strings.customers.searchPlaceholder}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              aria-label={strings.customers.searchPlaceholder}
+            />
+          </div>
+
+          <SlidingSegmented activeKey={dueFilter} role="group" aria-label="Customer payment filter">
+            <button
+              type="button"
+              className={`segmented-btn ${dueFilter === 'all' ? 'is-active' : ''}`}
+              onClick={() => setDueFilter('all')}
+            >
+              {strings.customers.filterAll} ({customers.length})
+            </button>
+            <button
+              type="button"
+              className={`segmented-btn ${dueFilter === 'due' ? 'is-active' : ''}`}
+              onClick={() => setDueFilter('due')}
+            >
+              {strings.customers.filterPaymentDue} (
+              {customers.filter((c) => (balances[c.id] || 0) > 0).length})
+            </button>
+          </SlidingSegmented>
         </div>
 
         {loading && (
@@ -443,43 +466,61 @@ export function CustomersPage() {
           </div>
         )}
 
-        {!loading && !error && customers.length === 0 && (
-          <div className="state-box">
-            <div className="state-icon">
-              <Users size={22} />
-            </div>
-            <p style={{ margin: 0, fontWeight: 700, fontSize: 16 }}>
-              {search.trim() ? strings.common.noResults : strings.customers.emptyTitle}
-            </p>
-            {!search.trim() && (
-              <>
-                <p className="caption">{strings.customers.emptyBody}</p>
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  onClick={() => {
-                    setEditing(null);
-                    setSheetOpen(true);
-                  }}
-                >
-                  <Plus size={16} />
-                  {strings.customers.addCustomer}
-                </button>
-              </>
-            )}
-          </div>
-        )}
+        {!loading && !error && (() => {
+          const displayedCustomers =
+            dueFilter === 'due'
+              ? customers
+                  .filter((c) => (balances[c.id] || 0) > 0)
+                  .sort((a, b) => (balances[b.id] || 0) - (balances[a.id] || 0))
+              : customers;
 
-        {!loading && !error && customers.length > 0 && (
-          <>
-            <div className="mobile-cards-list">
-              {customers.map((c) => {
+          if (displayedCustomers.length === 0) {
+            return (
+              <div className="state-box">
+                <div className="state-icon">
+                  <Users size={22} />
+                </div>
+                <p style={{ margin: 0, fontWeight: 700, fontSize: 16 }}>
+                  {dueFilter === 'due'
+                    ? strings.payments.emptyDue
+                    : search.trim()
+                      ? strings.common.noResults
+                      : strings.customers.emptyTitle}
+                </p>
+                {!search.trim() && dueFilter === 'all' && (
+                  <>
+                    <p className="caption">{strings.customers.emptyBody}</p>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => {
+                        setEditing(null);
+                        setSheetOpen(true);
+                      }}
+                    >
+                      <Plus size={16} />
+                      {strings.customers.addCustomer}
+                    </button>
+                  </>
+                )}
+              </div>
+            );
+          }
+
+          return (
+            <>
+              <div className="mobile-cards-list">
+                {displayedCustomers.map((c, idx) => {
                 const bal = balances[c.id] || 0;
                 const limit = Number(c.credit_limit || 0);
                 const pct = limit > 0 ? Math.min(100, (bal / limit) * 100) : 0;
                 const over = limit > 0 && bal > limit;
                 return (
-                  <div key={c.id} className="mobile-card-item">
+                  <MotionDiv
+                    key={c.id}
+                    className="mobile-card-item"
+                    delay={Math.min(idx * 0.03, 0.24)}
+                  >
                     <div
                       style={{
                         display: 'flex',
@@ -530,21 +571,32 @@ export function CustomersPage() {
                       <span className="tabular" style={{ fontWeight: 700 }}>
                         {formatMoney(bal, currency)}
                       </span>
-                      {canEdit && (
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => {
-                            setEditing(c);
-                            setSheetOpen(true);
-                          }}
-                        >
-                          <Edit3 size={14} />
-                          {strings.common.edit}
-                        </button>
-                      )}
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        {bal > 0 && (
+                          <Link
+                            to={`/payments?customerId=${c.id}`}
+                            className="btn btn-primary btn-sm"
+                          >
+                            <CreditCard size={14} />
+                            {strings.sales.collectAction}
+                          </Link>
+                        )}
+                        {canEdit && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => {
+                              setEditing(c);
+                              setSheetOpen(true);
+                            }}
+                          >
+                            <Edit3 size={14} />
+                            {strings.common.edit}
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
+                  </MotionDiv>
                 );
               })}
             </div>
@@ -562,7 +614,7 @@ export function CustomersPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {customers.map((c) => {
+                  {displayedCustomers.map((c) => {
                     const bal = balances[c.id] || 0;
                     const limit = Number(c.credit_limit || 0);
                     const pct = limit > 0 ? Math.min(100, (bal / limit) * 100) : 0;
@@ -613,24 +665,37 @@ export function CustomersPage() {
                         <td className="text-end tabular" style={{ fontWeight: 700 }}>
                           {formatMoney(bal, currency)}
                         </td>
-                        {canEdit && (
+                        {(canEdit || bal > 0) && (
                           <td
                             className="text-end"
                             onClick={(e) => {
                               e.stopPropagation();
                             }}
                           >
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-sm"
-                              onClick={() => {
-                                setEditing(c);
-                                setSheetOpen(true);
-                              }}
-                            >
-                              <Edit3 size={14} />
-                              {strings.common.edit}
-                            </button>
+                            <div style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                              {bal > 0 && (
+                                <Link
+                                  to={`/payments?customerId=${c.id}`}
+                                  className="btn btn-primary btn-sm"
+                                >
+                                  <CreditCard size={14} />
+                                  {strings.sales.collectAction}
+                                </Link>
+                              )}
+                              {canEdit && (
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  onClick={() => {
+                                    setEditing(c);
+                                    setSheetOpen(true);
+                                  }}
+                                >
+                                  <Edit3 size={14} />
+                                  {strings.common.edit}
+                                </button>
+                              )}
+                            </div>
                           </td>
                         )}
                       </tr>
@@ -640,8 +705,9 @@ export function CustomersPage() {
               </table>
             </div>
           </>
-        )}
-      </section>
+          );
+        })()}
+      </MotionSection>
 
       <CustomerFormSheet
         open={sheetOpen}

@@ -16,6 +16,7 @@ import { strings } from '../constants/strings.en';
 import { getPermissions } from '../lib/permissions';
 import type { Expense, ExpenseCategory } from '../types/database';
 import { ModalSheet } from '../components/ModalSheet';
+import { MotionDiv, MotionSection } from '../components/MotionCard';
 
 const CATEGORIES: ExpenseCategory[] = [
   'purchases',
@@ -277,7 +278,7 @@ export function ExpensesPage() {
       </div>
 
       <div className="form-grid form-grid-2">
-        <section className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <MotionSection className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }} delay={0}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
             <button
               type="button"
@@ -304,9 +305,9 @@ export function ExpensesPage() {
               {loading ? '—' : formatMoney(monthTotal, currency)}
             </div>
           </div>
-        </section>
+        </MotionSection>
 
-        <section className="glass-card">
+        <MotionSection className="glass-card" delay={0.06}>
           <h2 className="card-title">{strings.expenses.categoryBreakdown}</h2>
           {categoryBreakdown.length === 0 ? (
             <p className="caption" style={{ marginTop: 10 }}>
@@ -330,10 +331,10 @@ export function ExpensesPage() {
               })}
             </div>
           )}
-        </section>
+        </MotionSection>
       </div>
 
-      <section className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <MotionSection className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }} delay={0.12}>
         <div className="chip-row" role="group" aria-label="Filter by category">
           <button
             type="button"
@@ -387,8 +388,12 @@ export function ExpensesPage() {
         {!loading && !error && visibleExpenses.length > 0 && (
           <>
             <div className="mobile-cards-list">
-              {visibleExpenses.map((exp) => (
-                <div key={exp.id} className="mobile-card-item">
+              {visibleExpenses.map((exp, idx) => (
+                <MotionDiv
+                  key={exp.id}
+                  className="mobile-card-item"
+                  delay={Math.min(idx * 0.03, 0.24)}
+                >
                   <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
                     <strong>{exp.description}</strong>
                     <span className="tabular" style={{ fontWeight: 700 }}>
@@ -420,7 +425,7 @@ export function ExpensesPage() {
                       </button>
                     )}
                   </div>
-                </div>
+                </MotionDiv>
               ))}
             </div>
 
@@ -477,7 +482,7 @@ export function ExpensesPage() {
             </div>
           </>
         )}
-      </section>
+      </MotionSection>
 
       <ModalSheet
         open={sheetOpen}

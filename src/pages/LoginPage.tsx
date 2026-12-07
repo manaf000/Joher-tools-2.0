@@ -5,6 +5,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { requireSupabase } from '../lib/supabase';
 import { extractErrorMessage } from '../lib/format';
 import { strings } from '../constants/strings.en';
+import { MotionDiv } from '../components/MotionCard';
 
 export function LoginPage() {
   const { session, loading, passwordRecovery, clearPasswordRecovery, signOut } = useAuth();
@@ -96,8 +97,8 @@ export function LoginPage() {
         <div className="ambient-blob ambient-blob-sky" />
       </div>
 
-      <div className="glass-card login-card">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBlockEnd: 18 }}>
+      <MotionDiv className="glass-card login-card" delay={0}>
+        <div style={{ display: 'none', alignItems: 'center', gap: 10, marginBlockEnd: 18 }}>
           <span className="brand-mark" aria-hidden="true">
             <Wrench size={18} />
           </span>
@@ -287,7 +288,7 @@ export function LoginPage() {
             </button>
           </form>
         )}
-      </div>
+      </MotionDiv>
     </div>
   );
 }

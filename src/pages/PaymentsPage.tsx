@@ -1,11 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { CheckCircle2, CreditCard } from 'lucide-react';
+import { CheckCircle2, Clock, CreditCard, Search } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import { requireSupabase } from '../lib/supabase';
 import { extractErrorMessage, formatDisplayDate, formatMoney } from '../lib/format';
 import { strings } from '../constants/strings.en';
+import { StatusBadge } from '../components/StatusBadge';
+import { MotionDiv, MotionSection } from '../components/MotionCard';
+import { SlidingSegmented } from '../components/SlidingSegmented';
 import type {
   Customer,
   CustomerPaymentAllocationResult,
@@ -13,6 +16,12 @@ import type {
   Payment,
   PaymentMethod,
 } from '../types/database';
+
+interface InvoiceItemSummary {
+  invoice_id: string;
+  description: string;
+  quantity: number;
+}
 
 export function PaymentsPage() {
   const { currency, today } = useAuth();
@@ -22,10 +31,15 @@ export function PaymentsPage() {
 
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [openInvoices, setOpenInvoices] = useState<Invoice[]>([]);
+  const [itemsByInvoice, setItemsByInvoice] = useState<Record<string, InvoiceItemSummary[]>>({});
   const [recentPayments, setRecentPayments] = useState<Payment[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const seqRef = useRef(0);
+
+  const [rightTab, setRightTab] = useState<'due' | 'recent'>('due');
+  const [dueFilter, setDueFilter] = useState<'all' | 'overdue'>('all');
+  const [dueSearch, setDueSearch] = useState('');
 
   const [selectedCustomerId, setSelectedCustomerId] = useState(preselectedCustId);
   const [amount, setAmount] = useState('');
@@ -35,8 +49,10 @@ export function PaymentsPage() {
   const [notes, setNotes] = useState('');
 
   const [submitting, setSubmitting] = useState(false);
+  const submitLockRef = useRef(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [allocResult, setAllocResult] = useState<CustomerPaymentAllocationResult | null>(null);
+  const formCardRef = useRef<HTMLElement | null>(null);
 
   const loadData = useCallback(async () => {
     const seq = ++seqRef.current;
@@ -48,7 +64,9 @@ export function PaymentsPage() {
         sb.from('customers').select('*').eq('is_active', true).order('name', { ascending: true }),
         sb
           .from('invoices')
-          .select('id, invoice_number, customer_id, invoice_date, due_date, total, amount_paid, status')
+          .select(
+            'id, invoice_number, customer_id, invoice_date, due_date, sale_type, total, amount_paid, status, customers(name)'
+          )
           .in('status', ['unpaid', 'partial'])
           .order('due_date', { ascending: true })
           .order('invoice_date', { ascending: true }),
@@ -65,9 +83,28 @@ export function PaymentsPage() {
       if (invRes.error) throw invRes.error;
       if (payRes.error) throw payRes.error;
 
+      const invRows = (invRes.data as unknown as Invoice[]) || [];
       setCustomers((custRes.data as Customer[]) || []);
-      setOpenInvoices((invRes.data as unknown as Invoice[]) || []);
+      setOpenInvoices(invRows);
       setRecentPayments((payRes.data as unknown as Payment[]) || []);
+
+      if (invRows.length > 0) {
+        const openIds = invRows.map((i) => i.id);
+        const { data: itemRows } = await sb
+          .from('invoice_items')
+          .select('invoice_id, description, quantity')
+          .in('invoice_id', openIds)
+          .order('line_no', { ascending: true });
+        if (seq !== seqRef.current) return;
+        const grouped: Record<string, InvoiceItemSummary[]> = {};
+        for (const row of (itemRows as InvoiceItemSummary[] | null) || []) {
+          if (!grouped[row.invoice_id]) grouped[row.invoice_id] = [];
+          grouped[row.invoice_id].push(row);
+        }
+        setItemsByInvoice(grouped);
+      } else {
+        setItemsByInvoice({});
+      }
     } catch (err) {
       if (seq !== seqRef.current) return;
       setError(extractErrorMessage(err));
@@ -80,6 +117,12 @@ export function PaymentsPage() {
     void loadData();
   }, [loadData]);
 
+  useEffect(() => {
+    if (preselectedCustId) {
+      setSelectedCustomerId(preselectedCustId);
+    }
+  }, [preselectedCustId]);
+
   const balanceByCustomer = useMemo(() => {
     const map: Record<string, number> = {};
     for (const inv of openInvoices) {
@@ -88,6 +131,37 @@ export function PaymentsPage() {
     }
     return map;
   }, [openInvoices]);
+
+  const totalDueAll = useMemo(
+    () =>
+      openInvoices.reduce(
+        (sum, inv) => sum + Math.max(0, Number(inv.total) - Number(inv.amount_paid)),
+        0
+      ),
+    [openInvoices]
+  );
+
+  const filteredDueInvoices = useMemo(() => {
+    const q = dueSearch.trim().toLowerCase();
+    return openInvoices.filter((inv) => {
+      const due = Math.max(0, Number(inv.total) - Number(inv.amount_paid));
+      if (due <= 0) return false;
+      if (dueFilter === 'overdue' && !(inv.due_date && inv.due_date < today)) {
+        return false;
+      }
+      if (q) {
+        const custName = (inv.customers?.name || '').toLowerCase();
+        const invNum = (inv.invoice_number || '').toLowerCase();
+        const itemsText = (itemsByInvoice[inv.id] || [])
+          .map((it) => it.description.toLowerCase())
+          .join(' ');
+        if (!custName.includes(q) && !invNum.includes(q) && !itemsText.includes(q)) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [openInvoices, dueFilter, dueSearch, today, itemsByInvoice]);
 
   const customerOpenInvoices = useMemo(
     () => openInvoices.filter((i) => i.customer_id === selectedCustomerId),
@@ -121,8 +195,20 @@ export function PaymentsPage() {
     return list;
   }, [amount, customerOpenInvoices]);
 
+  const handleSelectDueCustomer = (customerId: string, invoiceBalance?: number) => {
+    setAllocResult(null);
+    setSelectedCustomerId(customerId);
+    if (invoiceBalance && invoiceBalance > 0) {
+      window.setTimeout(() => {
+        setAmount(invoiceBalance.toFixed(2));
+      }, 0);
+    }
+    formCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitLockRef.current) return;
     setSubmitError(null);
     setAllocResult(null);
 
@@ -136,6 +222,7 @@ export function PaymentsPage() {
       return;
     }
 
+    submitLockRef.current = true;
     setSubmitting(true);
     try {
       const sb = requireSupabase();
@@ -157,6 +244,7 @@ export function PaymentsPage() {
     } catch (err) {
       setSubmitError(extractErrorMessage(err));
     } finally {
+      submitLockRef.current = false;
       setSubmitting(false);
     }
   };
@@ -165,6 +253,10 @@ export function PaymentsPage() {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
       <div className="page-header">
         <h1 className="page-title">{strings.payments.title}</h1>
+        <MotionDiv className="glass-card" style={{ paddingBlock: 10, paddingInline: 18 }} delay={0}>
+          <span className="caption">{strings.payments.totalPaymentDue}: </span>
+          <strong className="tabular">{loading ? '—' : formatMoney(totalDueAll, currency)}</strong>
+        </MotionDiv>
       </div>
 
       {error && (
@@ -177,7 +269,7 @@ export function PaymentsPage() {
       )}
 
       <div className="form-grid form-grid-2">
-        <section className="glass-card">
+        <MotionSection className="glass-card" ref={formCardRef} delay={0.04}>
           <h2 className="card-title" style={{ marginBlockEnd: 14 }}>
             {strings.payments.collectTitle}
           </h2>
@@ -338,14 +430,190 @@ export function PaymentsPage() {
               {submitting ? strings.common.saving : strings.payments.submitPayment}
             </button>
           </form>
-        </section>
+        </MotionSection>
 
-        <section className="glass-card">
-          <h2 className="card-title" style={{ marginBlockEnd: 14 }}>
-            {strings.payments.recentPaymentsTitle}
-          </h2>
+        <MotionSection className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }} delay={0.1}>
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: 10,
+            }}
+          >
+            <SlidingSegmented activeKey={rightTab} role="tablist" aria-label="Payments view">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={rightTab === 'due'}
+                className={`segmented-btn ${rightTab === 'due' ? 'is-active' : ''}`}
+                onClick={() => setRightTab('due')}
+              >
+                {strings.payments.dueTab} ({openInvoices.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={rightTab === 'recent'}
+                className={`segmented-btn ${rightTab === 'recent' ? 'is-active' : ''}`}
+                onClick={() => setRightTab('recent')}
+              >
+                {strings.payments.recentPaymentsTitle}
+              </button>
+            </SlidingSegmented>
+          </div>
 
-          {loading ? (
+          {rightTab === 'due' ? (
+            <>
+              <p className="caption" style={{ margin: 0 }}>
+                {strings.payments.dueSubtitle}
+              </p>
+
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                <div className="search-box">
+                  <Search size={16} className="search-box-icon" />
+                  <input
+                    type="search"
+                    className="input"
+                    placeholder={strings.payments.dueSearchPlaceholder}
+                    value={dueSearch}
+                    onChange={(e) => setDueSearch(e.target.value)}
+                    aria-label={strings.payments.dueSearchPlaceholder}
+                  />
+                </div>
+                <div className="chip-row" role="group" aria-label="Payment due filter">
+                  <button
+                    type="button"
+                    className={`chip ${dueFilter === 'all' ? 'is-active' : ''}`}
+                    onClick={() => setDueFilter('all')}
+                  >
+                    {strings.payments.filterAllDue}
+                  </button>
+                  <button
+                    type="button"
+                    className={`chip ${dueFilter === 'overdue' ? 'is-active' : ''}`}
+                    onClick={() => setDueFilter('overdue')}
+                  >
+                    {strings.payments.filterOverdueOnly}
+                  </button>
+                </div>
+              </div>
+
+              {loading ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <div className="skeleton" style={{ height: 64 }} />
+                  <div className="skeleton" style={{ height: 64 }} />
+                </div>
+              ) : filteredDueInvoices.length === 0 ? (
+                <div className="state-box" style={{ paddingBlock: 24 }}>
+                  <div className="state-icon">
+                    <Clock size={20} />
+                  </div>
+                  <p className="caption" style={{ margin: 0 }}>
+                    {strings.payments.emptyDue}
+                  </p>
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  {filteredDueInvoices.map((inv) => {
+                    const due = Math.max(0, Number(inv.total) - Number(inv.amount_paid));
+                    const items = itemsByInvoice[inv.id] || [];
+                    const itemSummary = items
+                      .slice(0, 3)
+                      .map((it) => `${it.quantity}× ${it.description}`)
+                      .join(', ');
+                    const moreCount = items.length > 3 ? ` +${items.length - 3} more` : '';
+                    return (
+                      <div
+                        key={inv.id}
+                        className="nested-tile"
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 8,
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'flex-start',
+                            gap: 10,
+                          }}
+                        >
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontWeight: 700 }}>
+                              <Link
+                                to={`/customers/${inv.customer_id}`}
+                                style={{ color: 'inherit', textDecoration: 'none' }}
+                              >
+                                {inv.customers?.name || '—'}
+                              </Link>{' '}
+                              ·{' '}
+                              <Link to={`/invoices/${inv.id}`} style={{ color: 'inherit' }}>
+                                {inv.invoice_number}
+                              </Link>
+                            </div>
+                            {itemSummary && (
+                              <div className="caption" style={{ marginTop: 2 }}>
+                                {itemSummary}
+                                {moreCount}
+                              </div>
+                            )}
+                            <div className="caption" style={{ marginTop: 2 }}>
+                              {strings.sales.dueDate}: {formatDisplayDate(inv.due_date)}
+                            </div>
+                          </div>
+
+                          <div
+                            style={{
+                              display: 'flex',
+                              flexDirection: 'column',
+                              alignItems: 'flex-end',
+                              gap: 4,
+                              flexShrink: 0,
+                            }}
+                          >
+                            <strong className="tabular" style={{ fontSize: 15 }}>
+                              {formatMoney(due, currency)}
+                            </strong>
+                            <StatusBadge
+                              status={inv.status}
+                              dueDate={inv.due_date}
+                              today={today}
+                              saleType={inv.sale_type}
+                            />
+                          </div>
+                        </div>
+
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'flex-end',
+                            gap: 8,
+                            flexWrap: 'wrap',
+                          }}
+                        >
+                          <Link to={`/invoices/${inv.id}`} className="btn btn-secondary btn-sm">
+                            {strings.sales.invoiceHeading}
+                          </Link>
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            onClick={() => handleSelectDueCustomer(inv.customer_id, due)}
+                          >
+                            <CreditCard size={14} />
+                            {strings.payments.collectNow}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          ) : loading ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <div className="skeleton" style={{ height: 52 }} />
               <div className="skeleton" style={{ height: 52 }} />
@@ -370,10 +638,7 @@ export function PaymentsPage() {
                     <div>
                       <div style={{ fontWeight: 700 }}>
                         {p.customers?.name || '—'} ·{' '}
-                        <Link
-                          to={`/invoices/${p.invoice_id}`}
-                          style={{ color: 'inherit' }}
-                        >
+                        <Link to={`/invoices/${p.invoice_id}`} style={{ color: 'inherit' }}>
                           {p.invoices?.invoice_number || 'Invoice'}
                         </Link>
                       </div>
@@ -402,7 +667,7 @@ export function PaymentsPage() {
               })}
             </div>
           )}
-        </section>
+        </MotionSection>
       </div>
     </div>
   );

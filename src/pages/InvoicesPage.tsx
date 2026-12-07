@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { FileText, Plus, Search } from 'lucide-react';
+import { FileText, Plus, Search, Trash2 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { useToast } from '../contexts/ToastContext';
 import { requireSupabase } from '../lib/supabase';
 import {
   extractErrorMessage,
@@ -11,22 +12,35 @@ import {
 } from '../lib/format';
 import { strings } from '../constants/strings.en';
 import { getPermissions } from '../lib/permissions';
+import { deleteSalesDocument, isDeletePermissionError } from '../lib/salesDelete';
 import type { Invoice } from '../types/database';
 import { StatusBadge } from '../components/StatusBadge';
+import { DeleteSalesModal } from '../components/DeleteSalesModal';
+import { MotionDiv, MotionSection } from '../components/MotionCard';
+import { SlidingSegmented } from '../components/SlidingSegmented';
 
 const PAGE_SIZE = 50;
 
 export function InvoicesPage() {
   const { role, currency, today } = useAuth();
+  const { showToast } = useToast();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const canCreate = getPermissions(role).canCreateSale;
+  const perms = getPermissions(role);
+  const canCreate = perms.canCreateSale;
+  const canDelete = perms.canDeleteSales;
 
   const rawFilter = searchParams.get('filter') || 'all';
   const [statusFilter, setStatusFilter] = useState<string>(rawFilter);
-  const [dateMode, setDateMode] = useState<'today' | 'month' | 'custom'>('month');
-  const [fromDate, setFromDate] = useState(() => getMonthStartYMD(today));
-  const [toDate, setToDate] = useState(() => today);
+  const [dateMode, setDateMode] = useState<'today' | 'month' | 'all' | 'custom'>(() =>
+    rawFilter === 'open' || rawFilter === 'overdue' ? 'all' : 'month'
+  );
+  const [fromDate, setFromDate] = useState(() =>
+    rawFilter === 'open' || rawFilter === 'overdue' ? '' : getMonthStartYMD(today)
+  );
+  const [toDate, setToDate] = useState(() =>
+    rawFilter === 'open' || rawFilter === 'overdue' ? '' : today
+  );
   const [search, setSearch] = useState('');
 
   const [invoices, setInvoices] = useState<Invoice[]>([]);
@@ -36,8 +50,17 @@ export function InvoicesPage() {
   const [error, setError] = useState<string | null>(null);
   const seqRef = useRef(0);
 
+  const [deleteTarget, setDeleteTarget] = useState<Invoice | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deletePermMissing, setDeletePermMissing] = useState(false);
+
   useEffect(() => {
-    setStatusFilter(searchParams.get('filter') || 'all');
+    const next = searchParams.get('filter') || 'all';
+    setStatusFilter(next);
+    if (next === 'open' || next === 'overdue') {
+      setDateMode('all');
+    }
   }, [searchParams]);
 
   useEffect(() => {
@@ -47,11 +70,17 @@ export function InvoicesPage() {
     } else if (dateMode === 'month') {
       setFromDate(getMonthStartYMD(today));
       setToDate(today);
+    } else if (dateMode === 'all') {
+      setFromDate('');
+      setToDate('');
     }
   }, [dateMode, today]);
 
   const setFilter = (nextFilter: string) => {
     setStatusFilter(nextFilter);
+    if (nextFilter === 'open' || nextFilter === 'overdue') {
+      setDateMode('all');
+    }
     setSearchParams(nextFilter === 'all' ? {} : { filter: nextFilter }, { replace: true });
   };
 
@@ -134,8 +163,27 @@ export function InvoicesPage() {
     return () => window.clearTimeout(t);
   }, [fetchInvoices]);
 
+  const handleDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setDeleteError(null);
+    setDeletePermMissing(false);
+    try {
+      await deleteSalesDocument('sale', deleteTarget.id);
+      setInvoices((prev) => prev.filter((item) => item.id !== deleteTarget.id));
+      showToast('Sale deleted', 'success');
+      setDeleteTarget(null);
+    } catch (err) {
+      setDeleteError(extractErrorMessage(err));
+      setDeletePermMissing(isDeletePermissionError(err));
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   const chips = [
     { key: 'all', label: strings.sales.statusAll },
+    { key: 'open', label: strings.sales.statusPaymentDue },
     { key: 'direct', label: strings.sales.statusDirect },
     { key: 'credit', label: strings.sales.statusCredit },
     { key: 'unpaid', label: strings.sales.statusUnpaid },
@@ -157,7 +205,7 @@ export function InvoicesPage() {
         )}
       </div>
 
-      <section className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <MotionSection className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
           <div className="search-box">
             <Search size={18} className="search-box-icon" />
@@ -171,7 +219,7 @@ export function InvoicesPage() {
             />
           </div>
 
-          <div className="segmented" role="group" aria-label="Invoice date range mode">
+          <SlidingSegmented activeKey={dateMode} role="group" aria-label="Invoice date range mode">
             <button
               type="button"
               className={`segmented-btn ${dateMode === 'today' ? 'is-active' : ''}`}
@@ -188,12 +236,19 @@ export function InvoicesPage() {
             </button>
             <button
               type="button"
+              className={`segmented-btn ${dateMode === 'all' ? 'is-active' : ''}`}
+              onClick={() => setDateMode('all')}
+            >
+              {strings.sales.dateAll}
+            </button>
+            <button
+              type="button"
               className={`segmented-btn ${dateMode === 'custom' ? 'is-active' : ''}`}
               onClick={() => setDateMode('custom')}
             >
               {strings.sales.dateCustom}
             </button>
-          </div>
+          </SlidingSegmented>
         </div>
 
         {dateMode === 'custom' && (
@@ -236,11 +291,6 @@ export function InvoicesPage() {
               {chip.label}
             </button>
           ))}
-          {statusFilter === 'open' && (
-            <button type="button" className="chip is-active" onClick={() => setFilter('all')}>
-              {strings.sales.statusOpenReceivables} ×
-            </button>
-          )}
         </div>
 
         {loading && (
@@ -283,13 +333,19 @@ export function InvoicesPage() {
         {!loading && !error && invoices.length > 0 && (
           <>
             <div className="mobile-cards-list">
-              {invoices.map((inv) => {
+              {invoices.map((inv, idx) => {
                 const balance =
                   inv.status === 'void'
                     ? 0
                     : Math.max(0, Number(inv.total) - Number(inv.amount_paid));
                 return (
-                  <Link key={inv.id} to={`/invoices/${inv.id}`} className="mobile-card-item">
+                  <MotionDiv
+                    key={inv.id}
+                    className="mobile-card-item"
+                    style={{ cursor: 'pointer' }}
+                    onClick={() => navigate(`/invoices/${inv.id}`)}
+                    delay={Math.min(idx * 0.03, 0.24)}
+                  >
                     <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
                       <strong
                         style={{
@@ -316,13 +372,36 @@ export function InvoicesPage() {
                         {formatMoney(inv.total, currency)}
                       </strong>
                     </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                      <span className="caption">{formatDisplayDate(inv.invoice_date)}</span>
-                      <span className="caption tabular">
-                        {strings.sales.balance}: {formatMoney(balance, currency)}
-                      </span>
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 8,
+                      }}
+                    >
+                      <div>
+                        <div className="caption">{formatDisplayDate(inv.invoice_date)}</div>
+                        <div className="caption tabular">
+                          {strings.sales.balance}: {formatMoney(balance, currency)}
+                        </div>
+                      </div>
+                      {canDelete && (
+                        <button
+                          type="button"
+                          className="btn-trash-subtle"
+                          aria-label={`Delete ${inv.invoice_number}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setDeleteError(null);
+                            setDeleteTarget(inv);
+                          }}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      )}
                     </div>
-                  </Link>
+                  </MotionDiv>
                 );
               })}
             </div>
@@ -338,6 +417,7 @@ export function InvoicesPage() {
                     <th>{strings.common.status}</th>
                     <th className="text-end">{strings.common.total}</th>
                     <th className="text-end">{strings.sales.balance}</th>
+                    <th className="text-end">{strings.common.actions}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -381,6 +461,39 @@ export function InvoicesPage() {
                           {formatMoney(inv.total, currency)}
                         </td>
                         <td className="text-end tabular">{formatMoney(balance, currency)}</td>
+                        <td
+                          className="text-end"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                          }}
+                        >
+                          <div style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
+                            {balance > 0 && inv.status !== 'void' && (
+                              <Link
+                                to={`/payments?customerId=${inv.customer_id}`}
+                                className="btn btn-primary btn-sm"
+                              >
+                                {strings.sales.collectAction}
+                              </Link>
+                            )}
+                            {canDelete && (
+                              <button
+                                type="button"
+                                className="btn-trash-subtle"
+                                aria-label={`Delete ${inv.invoice_number}`}
+                                onClick={() => {
+                                  setDeleteError(null);
+                                  setDeleteTarget(inv);
+                                }}
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            )}
+                            {!(balance > 0 && inv.status !== 'void') && !canDelete && (
+                              <span className="caption">—</span>
+                            )}
+                          </div>
+                        </td>
                       </tr>
                     );
                   })}
@@ -402,7 +515,31 @@ export function InvoicesPage() {
             )}
           </>
         )}
-      </section>
+      </MotionSection>
+
+      <DeleteSalesModal
+        target={
+          deleteTarget
+            ? {
+                kind: 'sale',
+                id: deleteTarget.id,
+                docNumber: deleteTarget.invoice_number,
+                customerName: deleteTarget.customers?.name || '—',
+                total: deleteTarget.total,
+              }
+            : null
+        }
+        currency={currency}
+        deleting={deleting}
+        error={deleteError}
+        showSqlHelper={deletePermMissing}
+        onClose={() => {
+          setDeleteTarget(null);
+          setDeleteError(null);
+          setDeletePermMissing(false);
+        }}
+        onConfirm={() => void handleDelete()}
+      />
     </div>
   );
 }

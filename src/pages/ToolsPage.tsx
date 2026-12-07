@@ -1,5 +1,7 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Edit3, Plus, Search, Trash2, Wrench } from 'lucide-react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { ChevronDown, ChevronRight, Edit3, Info, Plus, Search, Trash2, Wrench, X } from 'lucide-react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import { requireSupabase } from '../lib/supabase';
@@ -8,6 +10,7 @@ import { strings } from '../constants/strings.en';
 import { getPermissions } from '../lib/permissions';
 import type { Tool } from '../types/database';
 import { ModalSheet } from '../components/ModalSheet';
+import { MotionDiv, MotionSection } from '../components/MotionCard';
 
 const PAGE_SIZE = 50;
 
@@ -31,10 +34,623 @@ function emptyToolForm(): ToolFormState {
     brand: '',
     unit: 'pcs',
     cost_price: '',
-    sell_price: '0',
+    sell_price: '',
     notes: '',
     is_active: true,
   };
+}
+
+const TOOL_FIELD_INFO: Record<ToolInfoKey, { title: string; body: string }> = {
+  name: {
+    title: 'Item name',
+    body: 'Shown in the Select item list and printed as the line item on invoices, quotes, and orders.',
+  },
+  sell_price: {
+    title: 'Sell price',
+    body: 'The price charged to customers per unit. Automatically fills the unit price when selected on a sale.',
+  },
+  cost_price: {
+    title: 'Cost price',
+    body: 'Optional purchase cost or value of the item to your business. Hidden from customer documents.',
+  },
+  unit: {
+    title: 'Unit',
+    body: 'How the item is counted or sold (e.g. pcs, box, set, m, kg). Automatically fills the line unit.',
+  },
+  sku: {
+    title: 'SKU',
+    body: 'Optional stock or part code (e.g. DR-18V) to identify this item quickly.',
+  },
+  brand: {
+    title: 'Brand',
+    body: 'Optional manufacturer or brand name (e.g. Bosch, Makita, DeWalt).',
+  },
+  category: {
+    title: 'Category',
+    body: 'Optional group label to organize items in your Tools catalog (e.g. Power Tools, Fasteners).',
+  },
+  notes: {
+    title: 'Notes',
+    body: 'Optional extra details or specifications about this item.',
+  },
+  is_active: {
+    title: 'Active item',
+    body: 'Turn off to hide this item from new sales and quotes without affecting past records.',
+  },
+};
+
+type ToolInfoKey =
+  | 'name'
+  | 'sell_price'
+  | 'cost_price'
+  | 'unit'
+  | 'sku'
+  | 'brand'
+  | 'category'
+  | 'notes'
+  | 'is_active';
+
+interface ActivePopoverState {
+  key: ToolInfoKey;
+  anchor: HTMLButtonElement;
+}
+
+interface PopoverCoords {
+  left: number;
+  top: number;
+  side: 'right' | 'left';
+  arrowTop: number;
+}
+
+function computePopoverCoords(anchor: HTMLButtonElement, measuredHeight = 112): PopoverCoords {
+  const rect = anchor.getBoundingClientRect();
+  const popupWidth = Math.min(248, window.innerWidth - 24);
+  const gap = 12;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+
+  let side: 'right' | 'left' = 'right';
+  let left = rect.right + gap;
+  if (left + popupWidth > vw - 12) {
+    const leftAttempt = rect.left - popupWidth - gap;
+    if (leftAttempt >= 12) {
+      side = 'left';
+      left = leftAttempt;
+    } else {
+      left = Math.max(12, Math.min(vw - popupWidth - 12, rect.right + gap));
+    }
+  }
+
+  const anchorCenterY = rect.top + rect.height / 2;
+  const top = Math.max(12, Math.min(vh - measuredHeight - 12, anchorCenterY - measuredHeight / 2));
+  const arrowTop = Math.max(16, Math.min(measuredHeight - 16, anchorCenterY - top));
+
+  return { left, top, side, arrowTop };
+}
+
+function SideInfoPopover({
+  active,
+  onClose,
+}: {
+  active: ActivePopoverState | null;
+  onClose: () => void;
+}) {
+  const prefersReduced = useReducedMotion();
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const [measuredHeight, setMeasuredHeight] = useState(112);
+  const [, setTick] = useState(0);
+
+  const coords = active ? computePopoverCoords(active.anchor, measuredHeight) : null;
+
+  useLayoutEffect(() => {
+    if (!active || !popoverRef.current) return;
+    const h = popoverRef.current.offsetHeight;
+    if (h > 0 && Math.abs(h - measuredHeight) > 2) {
+      setMeasuredHeight(h);
+    }
+  }, [active, measuredHeight]);
+
+  useEffect(() => {
+    if (!active) return;
+
+    const handleReposition = () => setTick((t) => t + 1);
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (popoverRef.current?.contains(target)) return;
+      if (active.anchor.contains(target)) return;
+      onClose();
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        e.preventDefault();
+        onClose();
+      }
+    };
+
+    window.addEventListener('resize', handleReposition);
+    window.addEventListener('scroll', handleReposition, true);
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown, true);
+
+    return () => {
+      window.removeEventListener('resize', handleReposition);
+      window.removeEventListener('scroll', handleReposition, true);
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [active, onClose]);
+
+  if (typeof document === 'undefined') return null;
+
+  const info = active ? TOOL_FIELD_INFO[active.key] : null;
+  const side = coords?.side ?? 'right';
+
+  return createPortal(
+    <AnimatePresence>
+      {active && info && coords && (
+        <motion.div
+          key={active.key}
+          ref={popoverRef}
+          role="dialog"
+          aria-label={info.title}
+          className="field-info-popover"
+          style={{
+            left: coords.left,
+            top: coords.top,
+            transformOrigin: side === 'right' ? 'left center' : 'right center',
+          }}
+          initial={
+            prefersReduced
+              ? { opacity: 1 }
+              : {
+                  opacity: 0,
+                  scale: 0.84,
+                  x: side === 'right' ? -14 : 14,
+                }
+          }
+          animate={{ opacity: 1, scale: 1, x: 0 }}
+          exit={
+            prefersReduced
+              ? { opacity: 0 }
+              : {
+                  opacity: 0,
+                  scale: 0.9,
+                  x: side === 'right' ? -8 : 8,
+                  transition: { duration: 0.14, ease: [0.16, 1, 0.3, 1] },
+                }
+          }
+          transition={
+            prefersReduced
+              ? { duration: 0 }
+              : {
+                  type: 'spring',
+                  stiffness: 460,
+                  damping: 22,
+                  mass: 0.72,
+                }
+          }
+        >
+          <span
+            aria-hidden="true"
+            className={`field-info-popover-arrow ${side === 'right' ? 'is-left' : 'is-right'}`}
+            style={{ top: coords.arrowTop }}
+          />
+          <div className="field-info-popover-head">
+            <span className="field-info-popover-title">{info.title}</span>
+            <button
+              type="button"
+              className="field-info-btn"
+              aria-label={strings.common.close}
+              onClick={onClose}
+            >
+              <X size={13} />
+            </button>
+          </div>
+          <p className="field-info-popover-body">{info.body}</p>
+        </motion.div>
+      )}
+    </AnimatePresence>,
+    document.body
+  );
+}
+
+function FieldLabelWithInfo({
+  htmlFor,
+  label,
+  required = false,
+  infoKey,
+  openInfoKey,
+  onToggleInfo,
+}: {
+  htmlFor?: string;
+  label: string;
+  required?: boolean;
+  infoKey: ToolInfoKey;
+  openInfoKey: ToolInfoKey | null;
+  onToggleInfo: (key: ToolInfoKey, anchor: HTMLButtonElement) => void;
+}) {
+  const isOpen = openInfoKey === infoKey;
+  return (
+    <div className="field-label-row">
+      {htmlFor ? (
+        <label className="field-label" htmlFor={htmlFor}>
+          {label}
+          {required ? ' *' : ''}
+        </label>
+      ) : (
+        <span className="field-label">
+          {label}
+          {required ? ' *' : ''}
+        </span>
+      )}
+      <button
+        type="button"
+        className={`field-info-btn ${isOpen ? 'is-open' : ''}`}
+        aria-label={`What does ${label} mean?`}
+        aria-expanded={isOpen}
+        onClick={(e) => onToggleInfo(infoKey, e.currentTarget)}
+      >
+        <Info size={14} />
+      </button>
+    </div>
+  );
+}
+
+export function ToolFormSheet({
+  open,
+  editing,
+  title,
+  onClose,
+  onSaved,
+}: {
+  open: boolean;
+  editing: Tool | null;
+  title?: string;
+  onClose: () => void;
+  onSaved: (saved: Tool) => void;
+}) {
+  const { showToast } = useToast();
+  const [form, setForm] = useState<ToolFormState>(emptyToolForm);
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [showMoreDetails, setShowMoreDetails] = useState(false);
+  const [activePopover, setActivePopover] = useState<ActivePopoverState | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      setActivePopover(null);
+      return;
+    }
+    setFormError(null);
+    setActivePopover(null);
+    if (editing) {
+      setForm({
+        sku: editing.sku || '',
+        name: editing.name || '',
+        category: editing.category || '',
+        brand: editing.brand || '',
+        unit: editing.unit || 'pcs',
+        cost_price:
+          editing.cost_price !== null && editing.cost_price !== undefined
+            ? String(editing.cost_price)
+            : '',
+        sell_price: String(editing.sell_price ?? 0),
+        notes: editing.notes || '',
+        is_active: editing.is_active,
+      });
+      setShowMoreDetails(
+        Boolean(editing.sku || editing.brand || editing.category || editing.notes)
+      );
+    } else {
+      setForm(emptyToolForm());
+      setShowMoreDetails(false);
+    }
+  }, [open, editing]);
+
+  const toggleInfo = useCallback((key: ToolInfoKey, anchor: HTMLButtonElement) => {
+    setActivePopover((prev) => (prev?.key === key ? null : { key, anchor }));
+  }, []);
+
+  const closePopover = useCallback(() => setActivePopover(null), []);
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+    if (!form.name.trim()) {
+      setFormError('Item name is required.');
+      return;
+    }
+    if (form.sell_price.trim() === '') {
+      setFormError('Sell price is required.');
+      return;
+    }
+    const sellPrice = Number(form.sell_price);
+    if (!Number.isFinite(sellPrice) || sellPrice < 0) {
+      setFormError('Sell price must be 0 or greater.');
+      return;
+    }
+    const costPrice = form.cost_price.trim() === '' ? null : Number(form.cost_price);
+    if (costPrice !== null && (!Number.isFinite(costPrice) || costPrice < 0)) {
+      setFormError('Cost price must be 0 or greater.');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const sb = requireSupabase();
+      const payload = {
+        sku: form.sku.trim() || null,
+        name: form.name.trim(),
+        category: form.category.trim() || null,
+        brand: form.brand.trim() || null,
+        unit: form.unit.trim() || null,
+        cost_price: costPrice,
+        sell_price: sellPrice,
+        notes: form.notes.trim() || null,
+        is_active: form.is_active,
+      };
+
+      if (editing) {
+        const { data, error: err } = await sb
+          .from('tools')
+          .update(payload)
+          .eq('id', editing.id)
+          .select('*')
+          .single();
+        if (err) throw err;
+        showToast('Item updated', 'success');
+        onSaved(data as Tool);
+      } else {
+        const { data, error: err } = await sb
+          .from('tools')
+          .insert(payload)
+          .select('*')
+          .single();
+        if (err) throw err;
+        showToast('Item saved', 'success');
+        onSaved(data as Tool);
+      }
+      onClose();
+    } catch (err) {
+      setFormError(extractErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <ModalSheet
+      open={open}
+      title={title ?? (editing ? strings.tools.editTool : strings.tools.addTool)}
+      onClose={onClose}
+    >
+      <form onSubmit={handleSave} className="form-grid">
+        {formError && (
+          <div className="alert-banner alert-error" role="alert">
+            {formError}
+          </div>
+        )}
+
+        <div className="field">
+          <FieldLabelWithInfo
+            htmlFor="tool-name"
+            label="Item name"
+            required
+            infoKey="name"
+            openInfoKey={activePopover?.key ?? null}
+            onToggleInfo={toggleInfo}
+          />
+          <input
+            id="tool-name"
+            type="text"
+            className="input"
+            placeholder="e.g. Cordless Hammer Drill 18V"
+            value={form.name}
+            onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
+            required
+          />
+        </div>
+
+        <div className="form-grid form-grid-3">
+          <div className="field">
+            <FieldLabelWithInfo
+              htmlFor="tool-sell"
+              label={strings.tools.sellPrice}
+              required
+              infoKey="sell_price"
+              openInfoKey={activePopover?.key ?? null}
+              onToggleInfo={toggleInfo}
+            />
+            <input
+              id="tool-sell"
+              type="text"
+              inputMode="decimal"
+              className="input tabular"
+              placeholder="0.00"
+              value={form.sell_price}
+              onChange={(e) => setForm((f) => ({ ...f, sell_price: e.target.value }))}
+              required
+            />
+          </div>
+
+          <div className="field">
+            <FieldLabelWithInfo
+              htmlFor="tool-cost"
+              label={strings.tools.costPrice}
+              infoKey="cost_price"
+              openInfoKey={activePopover?.key ?? null}
+              onToggleInfo={toggleInfo}
+            />
+            <input
+              id="tool-cost"
+              type="text"
+              inputMode="decimal"
+              className="input tabular"
+              placeholder="Optional"
+              value={form.cost_price}
+              onChange={(e) => setForm((f) => ({ ...f, cost_price: e.target.value }))}
+            />
+          </div>
+
+          <div className="field">
+            <FieldLabelWithInfo
+              htmlFor="tool-unit"
+              label={strings.tools.unit}
+              infoKey="unit"
+              openInfoKey={activePopover?.key ?? null}
+              onToggleInfo={toggleInfo}
+            />
+            <input
+              id="tool-unit"
+              type="text"
+              className="input"
+              placeholder="pcs"
+              value={form.unit}
+              onChange={(e) => setForm((f) => ({ ...f, unit: e.target.value }))}
+            />
+          </div>
+        </div>
+
+        <div>
+          <button
+            type="button"
+            className="caption"
+            aria-expanded={showMoreDetails}
+            onClick={() => {
+              setActivePopover(null);
+              setShowMoreDetails((v) => !v);
+            }}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              background: 'transparent',
+              border: 'none',
+              padding: '2px 0',
+              cursor: 'pointer',
+              fontFamily: 'inherit',
+              fontSize: 12.5,
+              fontWeight: 600,
+            }}
+          >
+            {showMoreDetails ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+            More details (SKU, brand, category, notes)
+          </button>
+        </div>
+
+        {showMoreDetails && (
+          <div className="form-grid" style={{ gap: 14 }}>
+            <div className="form-grid form-grid-3">
+              <div className="field">
+                <FieldLabelWithInfo
+                  htmlFor="tool-sku"
+                  label={strings.tools.sku}
+                  infoKey="sku"
+                  openInfoKey={activePopover?.key ?? null}
+                  onToggleInfo={toggleInfo}
+                />
+                <input
+                  id="tool-sku"
+                  type="text"
+                  className="input"
+                  value={form.sku}
+                  onChange={(e) => setForm((f) => ({ ...f, sku: e.target.value }))}
+                />
+              </div>
+
+              <div className="field">
+                <FieldLabelWithInfo
+                  htmlFor="tool-brand"
+                  label={strings.tools.brand}
+                  infoKey="brand"
+                  openInfoKey={activePopover?.key ?? null}
+                  onToggleInfo={toggleInfo}
+                />
+                <input
+                  id="tool-brand"
+                  type="text"
+                  className="input"
+                  value={form.brand}
+                  onChange={(e) => setForm((f) => ({ ...f, brand: e.target.value }))}
+                />
+              </div>
+
+              <div className="field">
+                <FieldLabelWithInfo
+                  htmlFor="tool-cat"
+                  label={strings.tools.category}
+                  infoKey="category"
+                  openInfoKey={activePopover?.key ?? null}
+                  onToggleInfo={toggleInfo}
+                />
+                <input
+                  id="tool-cat"
+                  type="text"
+                  className="input"
+                  value={form.category}
+                  onChange={(e) => setForm((f) => ({ ...f, category: e.target.value }))}
+                />
+              </div>
+            </div>
+
+            <div className="field">
+              <FieldLabelWithInfo
+                htmlFor="tool-notes"
+                label={strings.common.notes}
+                infoKey="notes"
+                openInfoKey={activePopover?.key ?? null}
+                onToggleInfo={toggleInfo}
+              />
+              <textarea
+                id="tool-notes"
+                className="textarea"
+                value={form.notes}
+                onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))}
+              />
+            </div>
+          </div>
+        )}
+
+        {editing && (
+          <div className="switch-row">
+            <div className="field-label-row">
+              <span className="field-label">{strings.tools.activeTool}</span>
+              <button
+                type="button"
+                className={`field-info-btn ${activePopover?.key === 'is_active' ? 'is-open' : ''}`}
+                aria-label={`What does ${strings.tools.activeTool} mean?`}
+                aria-expanded={activePopover?.key === 'is_active'}
+                onClick={(e) => toggleInfo('is_active', e.currentTarget)}
+              >
+                <Info size={14} />
+              </button>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={form.is_active}
+              className={`switch-btn ${form.is_active ? 'is-on' : ''}`}
+              onClick={() => setForm((f) => ({ ...f, is_active: !f.is_active }))}
+            >
+              <span className="switch-knob" />
+            </button>
+          </div>
+        )}
+
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+          <button type="button" className="btn btn-secondary" onClick={onClose}>
+            {strings.common.cancel}
+          </button>
+          <button type="submit" className="btn btn-primary" disabled={saving}>
+            {saving ? strings.common.saving : strings.common.save}
+          </button>
+        </div>
+      </form>
+      <SideInfoPopover active={activePopover} onClose={closePopover} />
+    </ModalSheet>
+  );
 }
 
 export function ToolsPage() {
@@ -52,9 +668,6 @@ export function ToolsPage() {
 
   const [sheetOpen, setSheetOpen] = useState(false);
   const [editing, setEditing] = useState<Tool | null>(null);
-  const [form, setForm] = useState<ToolFormState>(emptyToolForm);
-  const [saving, setSaving] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
 
   const [deleteTarget, setDeleteTarget] = useState<Tool | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -106,78 +719,12 @@ export function ToolsPage() {
 
   const openAdd = () => {
     setEditing(null);
-    setFormError(null);
-    setForm(emptyToolForm());
     setSheetOpen(true);
   };
 
   const openEdit = (tool: Tool) => {
     setEditing(tool);
-    setFormError(null);
-    setForm({
-      sku: tool.sku || '',
-      name: tool.name || '',
-      category: tool.category || '',
-      brand: tool.brand || '',
-      unit: tool.unit || 'pcs',
-      cost_price:
-        tool.cost_price !== null && tool.cost_price !== undefined ? String(tool.cost_price) : '',
-      sell_price: String(tool.sell_price ?? 0),
-      notes: tool.notes || '',
-      is_active: tool.is_active,
-    });
     setSheetOpen(true);
-  };
-
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setFormError(null);
-    if (!form.name.trim()) {
-      setFormError('Tool name is required.');
-      return;
-    }
-    const sellPrice = Number(form.sell_price || 0);
-    if (!Number.isFinite(sellPrice) || sellPrice < 0) {
-      setFormError('Sell price must be 0 or greater.');
-      return;
-    }
-    const costPrice = form.cost_price.trim() === '' ? null : Number(form.cost_price);
-    if (costPrice !== null && (!Number.isFinite(costPrice) || costPrice < 0)) {
-      setFormError('Cost price must be 0 or greater.');
-      return;
-    }
-
-    setSaving(true);
-    try {
-      const sb = requireSupabase();
-      const payload = {
-        sku: form.sku.trim() || null,
-        name: form.name.trim(),
-        category: form.category.trim() || null,
-        brand: form.brand.trim() || null,
-        unit: form.unit.trim() || null,
-        cost_price: costPrice,
-        sell_price: sellPrice,
-        notes: form.notes.trim() || null,
-        is_active: form.is_active,
-      };
-
-      if (editing) {
-        const { error: err } = await sb.from('tools').update(payload).eq('id', editing.id);
-        if (err) throw err;
-        showToast('Tool updated', 'success');
-      } else {
-        const { error: err } = await sb.from('tools').insert(payload);
-        if (err) throw err;
-        showToast('Tool added', 'success');
-      }
-      setSheetOpen(false);
-      await fetchTools(search, 0, false);
-    } catch (err) {
-      setFormError(extractErrorMessage(err));
-    } finally {
-      setSaving(false);
-    }
   };
 
   const handleDelete = async () => {
@@ -209,7 +756,7 @@ export function ToolsPage() {
         )}
       </div>
 
-      <section className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <MotionSection className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         <div className="search-box">
           <Search size={18} className="search-box-icon" />
           <input
@@ -269,8 +816,12 @@ export function ToolsPage() {
         {!loading && !error && tools.length > 0 && (
           <>
             <div className="mobile-cards-list">
-              {tools.map((t) => (
-                <div key={t.id} className="mobile-card-item">
+              {tools.map((t, idx) => (
+                <MotionDiv
+                  key={t.id}
+                  className="mobile-card-item"
+                  delay={Math.min(idx * 0.03, 0.24)}
+                >
                   <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
                     <strong>{t.name}</strong>
                     <span className="tabular" style={{ fontWeight: 700 }}>
@@ -300,7 +851,7 @@ export function ToolsPage() {
                       </button>
                     </div>
                   )}
-                </div>
+                </MotionDiv>
               ))}
             </div>
 
@@ -370,154 +921,14 @@ export function ToolsPage() {
             )}
           </>
         )}
-      </section>
+      </MotionSection>
 
-      <ModalSheet
+      <ToolFormSheet
         open={sheetOpen}
-        title={editing ? strings.tools.editTool : strings.tools.addTool}
+        editing={editing}
         onClose={() => setSheetOpen(false)}
-      >
-        <form onSubmit={handleSave} className="form-grid">
-          {formError && (
-            <div className="alert-banner alert-error" role="alert">
-              {formError}
-            </div>
-          )}
-
-          <div className="field">
-            <label className="field-label" htmlFor="tool-name">
-              {strings.tools.name} *
-            </label>
-            <input
-              id="tool-name"
-              type="text"
-              className="input"
-              value={form.name}
-              onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
-              required
-            />
-          </div>
-
-          <div className="form-grid form-grid-2">
-            <div className="field">
-              <label className="field-label" htmlFor="tool-sku">
-                {strings.tools.sku}
-              </label>
-              <input
-                id="tool-sku"
-                type="text"
-                className="input"
-                value={form.sku}
-                onChange={(e) => setForm((f) => ({ ...f, sku: e.target.value }))}
-              />
-            </div>
-
-            <div className="field">
-              <label className="field-label" htmlFor="tool-brand">
-                {strings.tools.brand}
-              </label>
-              <input
-                id="tool-brand"
-                type="text"
-                className="input"
-                value={form.brand}
-                onChange={(e) => setForm((f) => ({ ...f, brand: e.target.value }))}
-              />
-            </div>
-
-            <div className="field">
-              <label className="field-label" htmlFor="tool-cat">
-                {strings.tools.category}
-              </label>
-              <input
-                id="tool-cat"
-                type="text"
-                className="input"
-                value={form.category}
-                onChange={(e) => setForm((f) => ({ ...f, category: e.target.value }))}
-              />
-            </div>
-
-            <div className="field">
-              <label className="field-label" htmlFor="tool-unit">
-                {strings.tools.unit}
-              </label>
-              <input
-                id="tool-unit"
-                type="text"
-                className="input"
-                value={form.unit}
-                onChange={(e) => setForm((f) => ({ ...f, unit: e.target.value }))}
-              />
-            </div>
-
-            <div className="field">
-              <label className="field-label" htmlFor="tool-cost">
-                {strings.tools.costPrice}
-              </label>
-              <input
-                id="tool-cost"
-                type="text"
-                inputMode="decimal"
-                className="input tabular"
-                value={form.cost_price}
-                onChange={(e) => setForm((f) => ({ ...f, cost_price: e.target.value }))}
-              />
-            </div>
-
-            <div className="field">
-              <label className="field-label" htmlFor="tool-sell">
-                {strings.tools.sellPrice} *
-              </label>
-              <input
-                id="tool-sell"
-                type="text"
-                inputMode="decimal"
-                className="input tabular"
-                value={form.sell_price}
-                onChange={(e) => setForm((f) => ({ ...f, sell_price: e.target.value }))}
-                required
-              />
-            </div>
-          </div>
-
-          <div className="field">
-            <label className="field-label" htmlFor="tool-notes">
-              {strings.common.notes}
-            </label>
-            <textarea
-              id="tool-notes"
-              className="textarea"
-              value={form.notes}
-              onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))}
-            />
-          </div>
-
-          {editing && (
-            <div className="switch-row">
-              <span className="field-label">{strings.tools.activeTool}</span>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={form.is_active}
-                className={`switch-btn ${form.is_active ? 'is-on' : ''}`}
-                onClick={() => setForm((f) => ({ ...f, is_active: !f.is_active }))}
-              >
-                <span className="switch-knob" />
-              </button>
-            </div>
-          )}
-
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-            <button type="button" className="btn btn-secondary" onClick={() => setSheetOpen(false)}>
-              {strings.common.cancel}
-            </button>
-            <button type="submit" className="btn btn-primary" disabled={saving}>
-              {saving ? strings.common.saving : strings.common.save}
-            </button>
-          </div>
-        </form>
-      </ModalSheet>
+        onSaved={() => void fetchTools(search, 0, false)}
+      />
 
       <ModalSheet
         open={Boolean(deleteTarget)}

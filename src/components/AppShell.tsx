@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   BarChart3,
@@ -22,6 +22,7 @@ import { ModalSheet } from './ModalSheet';
 import { requireSupabase } from '../lib/supabase';
 import { formatDisplayDate, formatMoney } from '../lib/format';
 import { getPermissions } from '../lib/permissions';
+import { slidePill } from '../lib/slidePill';
 import type { UserRole } from '../types/database';
 
 interface NavItem {
@@ -109,6 +110,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     tools: [],
   });
   const avatarMenuRef = useRef<HTMLDivElement | null>(null);
+  const desktopNavRef = useRef<HTMLElement | null>(null);
+  const desktopPillRef = useRef<HTMLSpanElement | null>(null);
+  const mobileNavRef = useRef<HTMLDivElement | null>(null);
+  const mobilePillRef = useRef<HTMLSpanElement | null>(null);
   const searchSeqRef = useRef(0);
 
   const perms = getPermissions(role);
@@ -217,6 +222,41 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   );
   const isMoreActive = moreItems.some((item) => location.pathname.startsWith(item.to));
 
+  useLayoutEffect(() => {
+    const syncNavPill = (
+      container: HTMLElement | null,
+      pill: HTMLElement | null,
+      immediate = false
+    ) => {
+      if (!container || !pill) return;
+      const target = container.querySelector<HTMLElement>('.is-active');
+      if (!target) {
+        pill.style.opacity = '0';
+        return;
+      }
+      slidePill(pill, target, immediate);
+    };
+
+    syncNavPill(desktopNavRef.current, desktopPillRef.current);
+    syncNavPill(mobileNavRef.current, mobilePillRef.current);
+  }, [location.pathname, location.search, moreOpen, visibleNavItems.length]);
+
+  useEffect(() => {
+    const observers: ResizeObserver[] = [];
+    const bindResize = (container: HTMLElement | null, pill: HTMLElement | null) => {
+      if (!container || !pill || typeof ResizeObserver === 'undefined') return;
+      const ro = new ResizeObserver(() => {
+        const target = container.querySelector<HTMLElement>('.is-active');
+        if (target) slidePill(pill, target, true);
+      });
+      ro.observe(container);
+      observers.push(ro);
+    };
+    bindResize(desktopNavRef.current, desktopPillRef.current);
+    bindResize(mobileNavRef.current, mobilePillRef.current);
+    return () => observers.forEach((ro) => ro.disconnect());
+  }, []);
+
   return (
     <div className="app-shell">
       <div className="ambient-bg" aria-hidden="true">
@@ -239,7 +279,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <span>{strings.appName}</span>
         </Link>
 
-        <nav className="desktop-nav" aria-label="Main navigation">
+        <nav ref={desktopNavRef} className="desktop-nav" aria-label="Main navigation">
+          <span ref={desktopPillRef} className="nav-sliding-pill" aria-hidden="true" />
           {visibleNavItems.map((item) => (
             <NavLink
               key={item.to}
@@ -303,7 +344,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <main className="app-main">{children}</main>
 
       <nav className="mobile-bottom-nav-wrap" aria-label="Mobile navigation">
-        <div className="mobile-bottom-nav">
+        <div ref={mobileNavRef} className="mobile-bottom-nav">
+          <span ref={mobilePillRef} className="nav-sliding-pill" aria-hidden="true" />
           <NavLink
             to="/"
             end

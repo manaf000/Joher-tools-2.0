@@ -165,7 +165,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setSettings(null);
   }, []);
 
-  const currency = (settings?.currency || 'AED').toUpperCase();
+  const rawCurrency = settings?.currency?.trim().toUpperCase();
+  const currency = !rawCurrency || rawCurrency === 'AED' ? 'YER' : rawCurrency;
   const timezone = settings?.timezone || 'Asia/Dubai';
   const today = useMemo(() => getTodayInTimezone(timezone), [timezone]);
 

@@ -15,6 +15,7 @@ export interface RolePermissions {
   canCancelOrder: boolean;
   canRecordPayment: boolean;
   canVoidOrReverse: boolean;
+  canDeleteSales: boolean;
   canEditCustomers: boolean;
   canSeeCustomerStatement: boolean;
   canManageTools: boolean;
@@ -33,6 +34,7 @@ export function getPermissions(role: UserRole | null): RolePermissions {
       canCancelOrder: true,
       canRecordPayment: true,
       canVoidOrReverse: true,
+      canDeleteSales: true,
       canEditCustomers: true,
       canSeeCustomerStatement: true,
       canManageTools: true,
@@ -51,6 +53,7 @@ export function getPermissions(role: UserRole | null): RolePermissions {
     canCancelOrder: role === 'owner' || role === 'manager',
     canRecordPayment: role === 'owner' || role === 'manager' || role === 'accountant',
     canVoidOrReverse: role === 'owner' || role === 'manager',
+    canDeleteSales: role === 'owner' || role === 'manager',
     canEditCustomers: role === 'owner' || role === 'manager' || role === 'accountant',
     canSeeCustomerStatement: role !== 'staff',
     canManageTools: role === 'owner' || role === 'manager',
