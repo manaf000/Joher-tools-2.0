@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom';
 import { motion, useReducedMotion } from 'motion/react';
 import { Plus, ZoomIn, ZoomOut } from 'lucide-react';
-import { strings } from '../constants/strings.en';
+import { useLanguage } from '../contexts/LanguageContext';
 import { formatDisplayDate, formatMoney, formatShortDate } from '../lib/format';
 import type { DashboardDailyPoint } from '../types/database';
 import { SlidingSegmented } from './SlidingSegmented';
@@ -49,6 +49,7 @@ export function HeroSalesChart({
   loading: boolean;
   canCreateSale: boolean;
 }) {
+  const { t, lang } = useLanguage();
   const chartUid = useId().replace(/:/g, '');
   const prefersReduced = useReducedMotion();
 
@@ -148,9 +149,9 @@ export function HeroSalesChart({
 
   const headerBlock = (
     <div style={{ marginBlockEnd: 10 }}>
-      <h2 className="card-title">{strings.dashboard.salesTrendTitle}</h2>
+      <h2 className="card-title">{t.dashboard.salesTrendTitle}</h2>
       <p className="caption" style={{ margin: '2px 0 0' }}>
-        {strings.dashboard.salesTrendSubtitle}
+        {t.dashboard.salesTrendSubtitle}
       </p>
     </div>
   );
@@ -172,11 +173,11 @@ export function HeroSalesChart({
       <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
         {headerBlock}
         <div className="state-box" style={{ flex: 1, paddingBlock: 32 }}>
-          <p style={{ margin: 0, fontWeight: 700, fontSize: 16 }}>{strings.dashboard.noSalesPeriod}</p>
+          <p style={{ margin: 0, fontWeight: 700, fontSize: 16 }}>{t.dashboard.noSalesPeriod}</p>
           {canCreateSale && (
             <Link to="/sales/new" className="btn btn-primary btn-sm">
               <Plus size={16} />
-              {strings.dashboard.newSale}
+              {t.dashboard.newSale}
             </Link>
           )}
         </div>
@@ -269,7 +270,7 @@ export function HeroSalesChart({
               className="icon-circle-btn icon-circle-btn-sm"
               onClick={handleZoomIn}
               disabled={totalDays <= 5 || visibleCount <= 5}
-              aria-label="Zoom in days"
+              aria-label="Zoom in"
             >
               <ZoomIn size={16} />
             </button>
@@ -278,7 +279,7 @@ export function HeroSalesChart({
               className="icon-circle-btn icon-circle-btn-sm"
               onClick={handleZoomOut}
               disabled={zoomDays === null}
-              aria-label="Zoom out days"
+              aria-label="Zoom out"
             >
               <ZoomOut size={16} />
             </button>
@@ -288,7 +289,7 @@ export function HeroSalesChart({
             activeKey={metric}
             style={{ padding: 3 }}
             role="group"
-            aria-label="Chart metric"
+            aria-label={t.dashboard.metricSales}
           >
             <button
               type="button"
@@ -296,7 +297,7 @@ export function HeroSalesChart({
               style={{ minHeight: 28, paddingBlock: 4, paddingInline: 10, fontSize: 12 }}
               onClick={() => setMetric('sales')}
             >
-              Sales
+              {t.dashboard.metricSales}
             </button>
             <button
               type="button"
@@ -304,7 +305,7 @@ export function HeroSalesChart({
               style={{ minHeight: 28, paddingBlock: 4, paddingInline: 10, fontSize: 12 }}
               onClick={() => setMetric('collections')}
             >
-              {strings.dashboard.cashIn}
+              {t.dashboard.cashIn}
             </button>
           </SlidingSegmented>
         </div>
@@ -321,7 +322,7 @@ export function HeroSalesChart({
                 display: 'inline-block',
               }}
             />
-            Above avg
+            {t.dashboard.aboveAvg}
           </span>
           <span className="caption" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
             <span
@@ -334,7 +335,7 @@ export function HeroSalesChart({
                 display: 'inline-block',
               }}
             />
-            Below avg
+            {t.dashboard.belowAvg}
           </span>
           <span className="caption" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
             <span
@@ -345,21 +346,25 @@ export function HeroSalesChart({
                 display: 'inline-block',
               }}
             />
-            Avg
+            {t.dashboard.avgLabel}
           </span>
         </div>
       </div>
 
-      <div ref={wrapCallbackRef} className="chart-svg-wrap">
+      <div ref={wrapCallbackRef} className="chart-svg-wrap" dir="ltr">
         {activePoint && (
-          <div className="chart-tooltip tabular">
-            <strong>{formatDisplayDate(activePoint.date)}</strong>
-            <span>Sales: {formatMoney(activePoint.totalSales, currency)}</span>
+          <div className="chart-tooltip tabular" dir={lang === 'ar' ? 'rtl' : 'ltr'}>
+            <strong>{formatDisplayDate(activePoint.date, lang)}</strong>
             <span>
-              Direct: {formatMoney(activePoint.direct, currency)} · Credit:{' '}
-              {formatMoney(activePoint.credit, currency)}
+              {t.dashboard.metricSales}: {formatMoney(activePoint.totalSales, currency, lang)}
             </span>
-            <span>Collected: {formatMoney(activePoint.collected, currency)}</span>
+            <span>
+              {t.sales.statusDirect}: {formatMoney(activePoint.direct, currency, lang)} ·{' '}
+              {t.sales.statusCredit}: {formatMoney(activePoint.credit, currency, lang)}
+            </span>
+            <span>
+              {t.dashboard.cashIn}: {formatMoney(activePoint.collected, currency, lang)}
+            </span>
           </div>
         )}
 
@@ -368,7 +373,7 @@ export function HeroSalesChart({
           width="100%"
           height="100%"
           role="img"
-          aria-label={strings.dashboard.salesTrendTitle}
+          aria-label={t.dashboard.salesTrendTitle}
           style={{
             position: 'absolute',
             inset: 0,
@@ -413,7 +418,6 @@ export function HeroSalesChart({
             </filter>
           </defs>
 
-          {/* Currency label above Y-axis */}
           <text
             x={padLeft - 10}
             y={10}
@@ -425,7 +429,6 @@ export function HeroSalesChart({
             {currency}
           </text>
 
-          {/* Horizontal Y-axis gridlines & tick labels */}
           {ticks.map((tickVal) => {
             const tickY = baselineY - (tickVal / scaleMax) * plotH;
             const tooCloseToAvg = avgY !== null && Math.abs(tickY - avgY) < 14;
@@ -456,7 +459,6 @@ export function HeroSalesChart({
             );
           })}
 
-          {/* Hover vertical hairline */}
           {activePoint && (
             <line
               x1={activePoint.x}
@@ -469,7 +471,6 @@ export function HeroSalesChart({
             />
           )}
 
-          {/* Average dashed horizontal threshold line */}
           {avgY !== null && (
             <line
               x1={padLeft}
@@ -483,7 +484,6 @@ export function HeroSalesChart({
             />
           )}
 
-          {/* Lollipop stems and circular dots */}
           {points.map((p, i) => {
             const isHovered = hoveredIdx === p.idx;
             const isLatestHighlight = hoveredIdx === null && p.idx === latestActiveIdx && p.value > 0;
@@ -602,7 +602,6 @@ export function HeroSalesChart({
             );
           })}
 
-          {/* Average pill badge on left Y-axis */}
           {avgY !== null && avgLabelText && (
             <g>
               <rect
@@ -629,11 +628,10 @@ export function HeroSalesChart({
             </g>
           )}
 
-          {/* X-axis start and end date labels */}
           {points.length > 0 && (
             <>
               <text x={padLeft} y={height - 6} fontSize="10.5" fill="#5C6678" textAnchor="start">
-                {formatShortDate(visibleData[0].date)}
+                {formatShortDate(visibleData[0].date, lang)}
               </text>
               {points.length > 2 && (
                 <text
@@ -643,13 +641,12 @@ export function HeroSalesChart({
                   fill="#5C6678"
                   textAnchor="end"
                 >
-                  {formatShortDate(visibleData[visibleData.length - 1].date)}
+                  {formatShortDate(visibleData[visibleData.length - 1].date, lang)}
                 </text>
               )}
             </>
           )}
 
-          {/* Invisible hover/tap hit columns */}
           {points.map((p) => (
             <rect
               key={`hit-${p.date}`}
@@ -666,11 +663,11 @@ export function HeroSalesChart({
         </svg>
       </div>
 
-      <div className="scrubber-wrap">
+      <div className="scrubber-wrap" dir="ltr">
         <div
           className="scrubber-track"
           role="slider"
-          aria-label="Pan chart range"
+          aria-label="Chart range"
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={Math.round(panRatio * 100)}
@@ -691,7 +688,7 @@ export function HeroSalesChart({
             className="scrubber-thumb"
             style={{
               width: `${scrubberThumbPct}%`,
-              insetInlineStart: `${scrubberStartPct}%`,
+              left: `${scrubberStartPct}%`,
             }}
           />
         </div>

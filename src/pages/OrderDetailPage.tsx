@@ -1,29 +1,39 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Ban, CreditCard, Download, FileText, Trash2 } from 'lucide-react';
+import {
+  ArrowLeft,
+  Ban,
+  CreditCard,
+  Edit3,
+  FileText,
+  MessageCircle,
+  Printer,
+  Trash2,
+} from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { useLanguage } from '../contexts/LanguageContext';
 import { useToast } from '../contexts/ToastContext';
 import { requireSupabase } from '../lib/supabase';
-import { exportOrderPdf } from '../lib/pdfExport';
-import { deleteSalesDocument, isDeletePermissionError } from '../lib/salesDelete';
-import {
-  addDaysYMD,
-  extractErrorMessage,
-  formatDisplayDate,
-  formatMoney,
-  formatNumber,
-} from '../lib/format';
-import { strings } from '../constants/strings.en';
+import { normalizeCurrency } from '../lib/currency';
+import { addDaysYMD, extractErrorMessage, formatMoney } from '../lib/format';
 import { getPermissions } from '../lib/permissions';
-import type { LineItemRecord, Order, PaymentMethod } from '../types/database';
-import { OrderStatusBadge } from '../components/StatusBadge';
+import type {
+  DocumentPrintPayload,
+  LineItemRecord,
+  Order,
+  PaymentMethod,
+} from '../types/database';
+import { OrderStatusBadge, UrgencyBadge } from '../components/StatusBadge';
 import { ModalSheet } from '../components/ModalSheet';
-import { DeleteSalesModal } from '../components/DeleteSalesModal';
-import { MotionArticle, MotionDiv } from '../components/MotionCard';
+import { DeleteRecordModal } from '../components/DeleteRecordModal';
+import { DocumentPrintView, buildDocumentWhatsAppUrl } from '../components/DocumentPrintView';
+import { MotionDiv, MotionSection } from '../components/MotionCard';
+import { SlidingSegmented } from '../components/SlidingSegmented';
 
 export function OrderDetailPage() {
   const { id } = useParams<{ id: string }>();
-  const { role, settings, currency, today } = useAuth();
+  const { role, settings, pageSettings, today } = useAuth();
+  const { t, lang } = useLanguage();
   const { showToast } = useToast();
   const navigate = useNavigate();
 
@@ -34,12 +44,16 @@ export function OrderDetailPage() {
 
   const [order, setOrder] = useState<Order | null>(null);
   const [items, setItems] = useState<LineItemRecord[]>([]);
+  const [printPayload, setPrintPayload] = useState<DocumentPrintPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [docLang, setDocLang] = useState<'en' | 'ar'>(lang);
   const seqRef = useRef(0);
 
   const [convertKind, setConvertKind] = useState<'direct' | 'credit' | null>(null);
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(
+    pageSettings.payments?.default_method || 'cash'
+  );
   const [dueDate, setDueDate] = useState(() =>
     addDaysYMD(today, settings?.payment_terms_days ?? 30)
   );
@@ -53,7 +67,6 @@ export function OrderDetailPage() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
-  const [deletePermMissing, setDeletePermMissing] = useState(false);
 
   const loadOrder = useCallback(async () => {
     if (!id) return;
@@ -62,10 +75,13 @@ export function OrderDetailPage() {
     setError(null);
     try {
       const sb = requireSupabase();
-      const [oRes, itemsRes] = await Promise.all([
+      const [printRes, oRes, itemsRes] = await Promise.all([
+        sb.rpc('get_document_print', { p_kind: 'order', p_id: id }),
         sb
           .from('orders')
-          .select('*, customers(id, name, phone, address, city, tax_number, payment_terms_days)')
+          .select(
+            '*, customers(id, name, name_ar, company_name, phone, whatsapp, address, city, tax_number, payment_terms_days)'
+          )
           .eq('id', id)
           .single(),
         sb
@@ -75,11 +91,12 @@ export function OrderDetailPage() {
           .order('line_no', { ascending: true }),
       ]);
       if (seq !== seqRef.current) return;
+      if (printRes.error) throw printRes.error;
       if (oRes.error) throw oRes.error;
       if (itemsRes.error) throw itemsRes.error;
-      const oData = oRes.data as unknown as Order & {
-        customers?: { payment_terms_days?: number | null } | null;
-      };
+
+      const oData = oRes.data as unknown as Order;
+      setPrintPayload(printRes.data as DocumentPrintPayload);
       setOrder(oData);
       setItems((itemsRes.data as LineItemRecord[]) || []);
       const terms = oData.customers?.payment_terms_days ?? settings?.payment_terms_days ?? 30;
@@ -96,6 +113,11 @@ export function OrderDetailPage() {
     void loadOrder();
   }, [loadOrder]);
 
+  const sourcedItems = useMemo(
+    () => items.filter((item) => item.source === 'sourced'),
+    [items]
+  );
+
   if (loading) {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -105,22 +127,29 @@ export function OrderDetailPage() {
     );
   }
 
-  if (error || !order) {
+  if (error || !order || !printPayload) {
     return (
       <MotionDiv className="glass-card state-box" delay={0}>
-        <p style={{ margin: 0, fontWeight: 700 }}>{error || 'Order not found'}</p>
+        <p style={{ margin: 0, fontWeight: 700 }}>{error || t.common.noResults}</p>
         <div style={{ display: 'flex', gap: 10 }}>
           <Link to="/sales?tab=orders" className="btn btn-secondary">
-            <ArrowLeft size={16} />
-            {strings.common.back}
+            <ArrowLeft size={16} className="rtl-flip" />
+            {t.nav.sales}
           </Link>
           <button type="button" className="btn btn-primary" onClick={() => void loadOrder()}>
-            {strings.common.retry}
+            {t.common.retry}
           </button>
         </div>
       </MotionDiv>
     );
   }
+
+  const curr = normalizeCurrency(order.currency);
+  const waUrl = buildDocumentWhatsAppUrl({
+    kind: 'order',
+    payload: printPayload,
+    lang: docLang,
+  });
 
   const handleConvert = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -137,7 +166,7 @@ export function OrderDetailPage() {
         p_due_date: convertKind === 'credit' ? dueDate || null : today,
       });
       if (err) throw err;
-      showToast('Order invoiced', 'success');
+      showToast(t.common.saved, 'success');
       setConvertKind(null);
       navigate(`/invoices/${invoiceId}`);
     } catch (err) {
@@ -152,7 +181,7 @@ export function OrderDetailPage() {
     e.preventDefault();
     if (submitLockRef.current) return;
     if (!cancelReason.trim()) {
-      setActionError('A reason is required to cancel an order.');
+      setActionError(t.sales.cancelReasonLabel);
       return;
     }
     submitLockRef.current = true;
@@ -165,7 +194,7 @@ export function OrderDetailPage() {
         p_reason: cancelReason.trim(),
       });
       if (err) throw err;
-      showToast('Order cancelled', 'success');
+      showToast(t.common.saved, 'success');
       setCancelOpen(false);
       await loadOrder();
     } catch (err) {
@@ -179,14 +208,17 @@ export function OrderDetailPage() {
   const handleDeleteOrder = async () => {
     setDeleting(true);
     setDeleteError(null);
-    setDeletePermMissing(false);
     try {
-      await deleteSalesDocument('order', order.id);
-      showToast('Order deleted', 'success');
+      const sb = requireSupabase();
+      const { error: err } = await sb.rpc('delete_sales_document', {
+        p_kind: 'order',
+        p_id: order.id,
+      });
+      if (err) throw err;
+      showToast(t.common.deleted, 'success');
       navigate('/sales?tab=orders', { replace: true });
     } catch (err) {
       setDeleteError(extractErrorMessage(err));
-      setDeletePermMissing(isDeletePermissionError(err));
     } finally {
       setDeleting(false);
     }
@@ -194,38 +226,61 @@ export function OrderDetailPage() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-      <div className="page-header">
+      <div className="page-header no-print">
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-          <Link to="/sales?tab=orders" className="icon-circle-btn" aria-label={strings.common.back}>
-            <ArrowLeft size={18} />
+          <Link to="/sales?tab=orders" className="icon-circle-btn" aria-label={t.nav.sales}>
+            <ArrowLeft size={18} className="rtl-flip" />
           </Link>
           <div>
-            <h1 className="page-title">{order.order_number}</h1>
-            <OrderStatusBadge status={order.status} />
+            <h1 className="page-title">
+              <bdi dir="ltr">{order.order_number}</bdi>
+            </h1>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
+              <OrderStatusBadge status={order.status} />
+              <UrgencyBadge urgency={order.urgency} />
+            </div>
           </div>
         </div>
 
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            className="btn btn-secondary"
-            onClick={() => {
-              try {
-                exportOrderPdf({ order, items, settings, currency });
-                showToast(strings.common.pdfSaved, 'success');
-              } catch (err) {
-                showToast(extractErrorMessage(err), 'error');
-              }
-            }}
-          >
-            <Download size={16} />
-            {strings.common.printSavePdf}
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <SlidingSegmented activeKey={docLang} role="group" aria-label={t.settings.defaultLanguage}>
+            <button
+              type="button"
+              className={`segmented-btn ${docLang === 'en' ? 'is-active' : ''}`}
+              onClick={() => setDocLang('en')}
+            >
+              EN
+            </button>
+            <button
+              type="button"
+              className={`segmented-btn ${docLang === 'ar' ? 'is-active' : ''}`}
+              onClick={() => setDocLang('ar')}
+            >
+              عربي
+            </button>
+          </SlidingSegmented>
+
+          {order.status === 'open' && canInvoice && (
+            <Link to={`/sales/edit/order/${order.id}`} className="btn btn-secondary">
+              <Edit3 size={16} />
+              {t.common.edit}
+            </Link>
+          )}
+
+          <button type="button" className="btn btn-secondary" onClick={() => window.print()}>
+            <Printer size={16} />
+            {t.common.printSavePdf}
           </button>
+
+          <a href={waUrl} target="_blank" rel="noopener noreferrer" className="btn btn-secondary">
+            <MessageCircle size={16} />
+            {t.sales.shareWhatsApp}
+          </a>
 
           {order.invoice_id && (
             <Link to={`/invoices/${order.invoice_id}`} className="btn btn-primary">
               <FileText size={16} />
-              {strings.sales.linkedInvoice}
+              {t.sales.linkedInvoice}
             </Link>
           )}
 
@@ -236,12 +291,12 @@ export function OrderDetailPage() {
                 className="btn btn-primary"
                 onClick={() => {
                   setActionError(null);
-                  setPaymentMethod('cash');
+                  setPaymentMethod(pageSettings.payments?.default_method || 'cash');
                   setConvertKind('direct');
                 }}
               >
                 <CreditCard size={16} />
-                {strings.sales.invoiceDirect}
+                {t.sales.invoiceDirect}
               </button>
               <button
                 type="button"
@@ -252,7 +307,7 @@ export function OrderDetailPage() {
                 }}
               >
                 <FileText size={16} />
-                {strings.sales.invoiceCredit}
+                {t.sales.invoiceCredit}
               </button>
             </>
           )}
@@ -268,7 +323,7 @@ export function OrderDetailPage() {
               }}
             >
               <Ban size={16} />
-              {strings.sales.cancelOrder}
+              {t.sales.cancelOrder}
             </button>
           )}
 
@@ -276,11 +331,10 @@ export function OrderDetailPage() {
             <button
               type="button"
               className="btn-trash-subtle"
-              aria-label={`Delete ${order.order_number}`}
-              title={strings.common.delete}
+              aria-label={`${t.common.delete} ${order.order_number}`}
+              title={t.common.delete}
               onClick={() => {
                 setDeleteError(null);
-                setDeletePermMissing(false);
                 setDeleteOpen(true);
               }}
             >
@@ -290,138 +344,49 @@ export function OrderDetailPage() {
         </div>
       </div>
 
-      <MotionArticle className="invoice-doc" delay={0}>
-        <div className="invoice-doc-header">
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <h2 style={{ margin: 0, fontSize: 24, fontWeight: 800 }}>
-              {strings.sales.orderHeading}
-            </h2>
-            <div style={{ fontWeight: 700, fontSize: 16 }}>
-              {order.customers ? (
-                <Link
-                  to={`/customers/${order.customer_id}`}
-                  style={{ color: 'inherit', textDecoration: 'none' }}
-                >
-                  {order.customers.name}
-                </Link>
-              ) : (
-                '—'
-              )}
-            </div>
-            {(order.customers?.address || order.customers?.city) && (
-              <div className="caption">
-                {[order.customers.address, order.customers.city].filter(Boolean).join(', ')}
-              </div>
-            )}
-          </div>
+      <DocumentPrintView kind="order" payload={printPayload} docLang={docLang} />
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 220 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16 }}>
-              <span className="caption">{strings.sales.orderNumber}</span>
-              <strong className="tabular">{order.order_number}</strong>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16 }}>
-              <span className="caption">{strings.sales.orderDate}</span>
-              <span className="tabular">{formatDisplayDate(order.order_date)}</span>
-            </div>
-            {order.expected_date && (
-              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16 }}>
-                <span className="caption">{strings.sales.expectedDate}</span>
-                <span className="tabular">{formatDisplayDate(order.expected_date)}</span>
-              </div>
-            )}
-            {order.customer_po_reference && (
-              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16 }}>
-                <span className="caption">{strings.sales.poReference}</span>
-                <span>{order.customer_po_reference}</span>
-              </div>
-            )}
-          </div>
-        </div>
-
-        <div style={{ overflowX: 'auto', marginBlock: 20 }}>
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>{strings.sales.description}</th>
-                <th className="text-end">{strings.sales.qty}</th>
-                <th>{strings.sales.unit}</th>
-                <th className="text-end">{strings.sales.unitPrice}</th>
-                <th className="text-end">{strings.sales.lineTotal}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((item) => (
-                <tr key={item.id}>
-                  <td className="tabular">{item.line_no}</td>
-                  <td>{item.description}</td>
-                  <td className="text-end tabular">{formatNumber(item.quantity, 2)}</td>
-                  <td>{item.unit || '—'}</td>
-                  <td className="text-end tabular">{formatMoney(item.unit_price, currency)}</td>
-                  <td className="text-end tabular" style={{ fontWeight: 700 }}>
-                    {formatMoney(item.line_total, currency)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-
-        <div
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            justifyContent: 'space-between',
-            gap: 24,
-            paddingBlockStart: 16,
-            borderTop: '1px solid var(--border-hairline)',
-          }}
-        >
-          <div style={{ flex: 1, minWidth: 220, display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {order.notes && (
-              <div>
-                <div className="caption" style={{ fontWeight: 700 }}>
-                  {strings.common.notes}
+      {sourcedItems.length > 0 && (
+        <MotionSection className="glass-card no-print" delay={0.04}>
+          <h2 className="card-title" style={{ marginBottom: 12 }}>
+            {t.sales.sourcingInternalTitle}
+          </h2>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {sourcedItems.map((item) => (
+              <div
+                key={item.id}
+                className="nested-tile"
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 12,
+                }}
+              >
+                <div>
+                  <div style={{ fontWeight: 700 }}>
+                    #{item.line_no} · {item.description}
+                  </div>
+                  <div className="caption">
+                    {t.sales.sourcedFrom}: {item.sourced_from || '—'}
+                  </div>
                 </div>
-                <div style={{ fontSize: 13, whiteSpace: 'pre-line' }}>{order.notes}</div>
+                <div className="tabular-nums" style={{ fontWeight: 700 }}>
+                  {t.sales.unitCost}:{' '}
+                  {item.unit_cost !== null && item.unit_cost !== undefined
+                    ? formatMoney(item.unit_cost, curr, lang)
+                    : '—'}
+                </div>
               </div>
-            )}
-            {order.status === 'cancelled' && order.cancel_reason && (
-              <div className="alert-banner alert-error">Cancel reason: {order.cancel_reason}</div>
-            )}
+            ))}
           </div>
-
-          <div className="invoice-totals-box">
-            <div className="invoice-total-row">
-              <span>{strings.sales.subtotal}</span>
-              <span className="tabular">{formatMoney(order.subtotal, currency)}</span>
-            </div>
-            {Number(order.discount_amount) > 0 && (
-              <div className="invoice-total-row">
-                <span>{strings.sales.discount}</span>
-                <span className="tabular">-{formatMoney(order.discount_amount, currency)}</span>
-              </div>
-            )}
-            <div className="invoice-total-row">
-              <span>
-                {strings.sales.vat} ({formatNumber(order.vat_rate, 0)}%)
-              </span>
-              <span className="tabular">{formatMoney(order.vat_amount, currency)}</span>
-            </div>
-            <div className="invoice-total-row is-grand">
-              <span>{strings.sales.grandTotal}</span>
-              <span className="tabular">{formatMoney(order.total, currency)}</span>
-            </div>
-          </div>
-        </div>
-      </MotionArticle>
+        </MotionSection>
+      )}
 
       <ModalSheet
         open={Boolean(convertKind)}
-        title={
-          convertKind === 'direct' ? strings.sales.invoiceDirect : strings.sales.invoiceCredit
-        }
+        title={convertKind === 'direct' ? t.sales.invoiceDirect : t.sales.invoiceCredit}
         onClose={() => setConvertKind(null)}
       >
         <form onSubmit={handleConvert} className="form-grid">
@@ -434,7 +399,7 @@ export function OrderDetailPage() {
           {convertKind === 'direct' ? (
             <div className="field">
               <label className="field-label" htmlFor="ord-pay-method">
-                {strings.sales.paymentMethod}
+                {t.sales.paymentMethod}
               </label>
               <select
                 id="ord-pay-method"
@@ -442,17 +407,17 @@ export function OrderDetailPage() {
                 value={paymentMethod}
                 onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
               >
-                <option value="cash">{strings.paymentMethods.cash}</option>
-                <option value="bank_transfer">{strings.paymentMethods.bank_transfer}</option>
-                <option value="cheque">{strings.paymentMethods.cheque}</option>
-                <option value="card">{strings.paymentMethods.card}</option>
-                <option value="other">{strings.paymentMethods.other}</option>
+                <option value="cash">{t.paymentMethods.cash}</option>
+                <option value="bank_transfer">{t.paymentMethods.bank_transfer}</option>
+                <option value="cheque">{t.paymentMethods.cheque}</option>
+                <option value="card">{t.paymentMethods.card}</option>
+                <option value="other">{t.paymentMethods.other}</option>
               </select>
             </div>
           ) : (
             <div className="field">
               <label className="field-label" htmlFor="ord-due-date">
-                {strings.sales.dueDate}
+                {t.sales.dueDate}
               </label>
               <input
                 id="ord-due-date"
@@ -467,10 +432,10 @@ export function OrderDetailPage() {
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
             <button type="button" className="btn btn-secondary" onClick={() => setConvertKind(null)}>
-              {strings.common.cancel}
+              {t.common.cancel}
             </button>
             <button type="submit" className="btn btn-primary" disabled={submitting}>
-              {submitting ? strings.common.saving : strings.common.confirm}
+              {submitting ? t.common.saving : t.common.confirm}
             </button>
           </div>
         </form>
@@ -478,7 +443,7 @@ export function OrderDetailPage() {
 
       <ModalSheet
         open={cancelOpen}
-        title={strings.sales.cancelOrder}
+        title={t.sales.cancelOrder}
         onClose={() => setCancelOpen(false)}
       >
         <form onSubmit={handleCancelOrder} className="form-grid">
@@ -489,7 +454,7 @@ export function OrderDetailPage() {
           )}
           <div className="field">
             <label className="field-label" htmlFor="ord-cancel-reason">
-              {strings.sales.cancelReasonLabel} *
+              {t.sales.cancelReasonLabel} *
             </label>
             <textarea
               id="ord-cancel-reason"
@@ -501,36 +466,26 @@ export function OrderDetailPage() {
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
             <button type="button" className="btn btn-secondary" onClick={() => setCancelOpen(false)}>
-              {strings.common.cancel}
+              {t.common.cancel}
             </button>
             <button type="submit" className="btn btn-danger" disabled={submitting}>
-              {submitting ? strings.common.saving : strings.sales.cancelOrder}
+              {submitting ? t.common.saving : t.sales.cancelOrder}
             </button>
           </div>
         </form>
       </ModalSheet>
 
-      <DeleteSalesModal
-        target={
-          deleteOpen
-            ? {
-                kind: 'order',
-                id: order.id,
-                docNumber: order.order_number,
-                customerName: order.customers?.name || '—',
-                total: order.total,
-              }
-            : null
-        }
-        currency={currency}
-        deleting={deleting}
-        error={deleteError}
-        showSqlHelper={deletePermMissing}
+      <DeleteRecordModal
+        open={deleteOpen}
         onClose={() => {
           setDeleteOpen(false);
           setDeleteError(null);
-          setDeletePermMissing(false);
         }}
+        title={t.sales.deleteOrderConfirmTitle}
+        body={t.sales.deleteConfirmBody}
+        recordLabel={`${order.order_number} · ${formatMoney(order.total, curr, lang)}`}
+        deleting={deleting}
+        errorMessage={deleteError}
         onConfirm={() => void handleDeleteOrder()}
       />
     </div>

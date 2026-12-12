@@ -12,7 +12,9 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { useLanguage } from '../contexts/LanguageContext';
 import { requireSupabase } from '../lib/supabase';
+import { normalizeCurrency } from '../lib/currency';
 import {
   addDaysYMD,
   extractErrorMessage,
@@ -23,7 +25,6 @@ import {
   getLastNMonths,
   getMonthStartYMD,
 } from '../lib/format';
-import { strings } from '../constants/strings.en';
 import { getPermissions } from '../lib/permissions';
 import type { DashboardData } from '../types/database';
 import { HeroSalesChart } from '../components/DashboardCharts';
@@ -34,6 +35,7 @@ type PeriodKey = 'today' | 'week' | 'month';
 
 function StaffHomeView() {
   const { today } = useAuth();
+  const { t } = useLanguage();
   const [todayCount, setTodayCount] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -65,21 +67,21 @@ function StaffHomeView() {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
       <div className="page-header">
         <div>
-          <h1 className="page-title">{strings.dashboard.staffHomeTitle}</h1>
+          <h1 className="page-title">{t.dashboard.staffHomeTitle}</h1>
           <p className="caption" style={{ fontSize: 14, marginTop: 4 }}>
-            {strings.dashboard.staffHomeSubtitle}
+            {t.dashboard.staffHomeSubtitle}
           </p>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <MotionDiv className="glass-card" style={{ paddingBlock: 10, paddingInline: 18 }} delay={0}>
-            <span className="caption">{strings.dashboard.todaysSalesCount}: </span>
+            <span className="caption">{t.dashboard.todaysSalesCount}: </span>
             <strong className="tabular" style={{ fontSize: 18 }}>
               {loading ? '—' : error ? '!' : formatNumber(todayCount ?? 0)}
             </strong>
           </MotionDiv>
           <Link to="/sales/new" className="btn btn-primary">
             <Plus size={18} />
-            {strings.nav.newSale}
+            {t.nav.newSale}
           </Link>
         </div>
       </div>
@@ -87,8 +89,12 @@ function StaffHomeView() {
       {error && (
         <div className="alert-banner alert-error" style={{ justifyContent: 'space-between' }}>
           <span>{error}</span>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => void loadTodayCount()}>
-            {strings.common.retry}
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => void loadTodayCount()}
+          >
+            {t.common.retry}
           </button>
         </div>
       )}
@@ -105,10 +111,10 @@ function StaffHomeView() {
           </div>
           <div>
             <h2 className="card-title" style={{ fontSize: 18 }}>
-              {strings.nav.newSale}
+              {t.nav.newSale}
             </h2>
             <p className="caption" style={{ fontSize: 13, marginTop: 4 }}>
-              Register today&apos;s direct or credit sale.
+              {t.dashboard.registerSaleDesc}
             </p>
           </div>
         </MotionLink>
@@ -124,10 +130,10 @@ function StaffHomeView() {
           </div>
           <div>
             <h2 className="card-title" style={{ fontSize: 18 }}>
-              {strings.invoices.title}
+              {t.invoices.title}
             </h2>
             <p className="caption" style={{ fontSize: 13, marginTop: 4 }}>
-              View, print, and share customer invoices.
+              {t.dashboard.viewInvoicesDesc}
             </p>
           </div>
         </MotionLink>
@@ -143,10 +149,10 @@ function StaffHomeView() {
           </div>
           <div>
             <h2 className="card-title" style={{ fontSize: 18 }}>
-              {strings.sales.tabQuotes}
+              {t.sales.tabQuotes}
             </h2>
             <p className="caption" style={{ fontSize: 13, marginTop: 4 }}>
-              {strings.sales.kindQuoteDesc}
+              {t.sales.kindQuoteDesc}
             </p>
           </div>
         </MotionLink>
@@ -162,10 +168,10 @@ function StaffHomeView() {
           </div>
           <div>
             <h2 className="card-title" style={{ fontSize: 18 }}>
-              {strings.sales.tabOrders}
+              {t.sales.tabOrders}
             </h2>
             <p className="caption" style={{ fontSize: 13, marginTop: 4 }}>
-              {strings.sales.kindOrderDesc}
+              {t.sales.kindOrderDesc}
             </p>
           </div>
         </MotionLink>
@@ -176,6 +182,7 @@ function StaffHomeView() {
 
 export function HomePage() {
   const { role, roleRow, user, currency, today } = useAuth();
+  const { t, lang } = useLanguage();
   const perms = getPermissions(role);
   const prefersReduced = useReducedMotion();
 
@@ -211,9 +218,10 @@ export function HomePage() {
   const monthsSeqRef = useRef(0);
 
   const firstName = useMemo(() => {
-    const raw = roleRow?.full_name?.trim() || user?.email?.split('@')[0] || 'there';
+    const raw =
+      roleRow?.full_name?.trim() || user?.email?.split('@')[0] || (lang === 'ar' ? 'بك' : 'there');
     return raw.split(/\s+/)[0];
-  }, [roleRow, user]);
+  }, [roleRow, user, lang]);
 
   const dateRange = useMemo(() => {
     if (period === 'today') {
@@ -272,7 +280,7 @@ export function HomePage() {
 
     try {
       const sb = requireSupabase();
-      const sevenMonths = getLastNMonths(today, 7);
+      const sevenMonths = getLastNMonths(today, 7, lang);
       const responses = await Promise.all(
         sevenMonths.map((m) =>
           sb.rpc('get_dashboard', {
@@ -305,7 +313,7 @@ export function HomePage() {
     } finally {
       if (seq === monthsSeqRef.current) setMonthsLoading(false);
     }
-  }, [perms.showFullDashboard, today]);
+  }, [perms.showFullDashboard, today, lang]);
 
   useEffect(() => {
     void loadDashboard();
@@ -320,23 +328,24 @@ export function HomePage() {
   }
 
   const canCreateSale = perms.canCreateSale;
+  const dashCurr = normalizeCurrency(dash?.currency || currency || 'YER');
   const periodLabel =
     period === 'today'
-      ? strings.dashboard.periodToday
+      ? t.dashboard.periodToday
       : period === 'week'
-        ? strings.dashboard.periodWeek
-        : strings.dashboard.periodMonth;
+        ? t.dashboard.periodWeek
+        : t.dashboard.periodMonth;
 
-  const moneyParts = formatMoneyParts(dash?.sales_total ?? 0, currency);
+  const moneyParts = formatMoneyParts(dash?.sales_total ?? 0, dashCurr, lang);
   const changePct = dash?.sales_change_pct ?? null;
   const changeCopy =
     changePct === null || changePct === undefined
       ? null
       : changePct > 0
-        ? `${formatNumber(Math.abs(changePct), 1)}% ${strings.dashboard.moreThanLast}`
+        ? `${formatNumber(Math.abs(changePct), 1)}% ${t.dashboard.moreThanLast}`
         : changePct < 0
-          ? `${formatNumber(Math.abs(changePct), 1)}% ${strings.dashboard.lessThanLast}`
-          : `0.0% ${strings.dashboard.sameAsLast}`;
+          ? `${formatNumber(Math.abs(changePct), 1)}% ${t.dashboard.lessThanLast}`
+          : `0.0% ${t.dashboard.sameAsLast}`;
 
   const visibleSixMonths = monthsData.slice(-6);
 
@@ -349,11 +358,9 @@ export function HomePage() {
 
   return (
     <div className="home-dashboard">
-      {/* Greeting & Period Filters */}
       <div className="hero-greeting-wrap">
         <h1 className="hero-greeting">
-          {strings.dashboard.greetingPrefix} {firstName}, {periodLabel}{' '}
-          {strings.dashboard.greetingMiddle}
+          {t.dashboard.greetingPrefix} {firstName} — {periodLabel} {t.dashboard.greetingMiddle}
           <span className="hero-amount-pill">
             <span className="hero-currency">{moneyParts.currency}</span>
             <span className="hero-amount">{dashLoading ? '—' : moneyParts.value}</span>
@@ -364,41 +371,41 @@ export function HomePage() {
           <button
             type="button"
             className="icon-circle-btn"
-            aria-label="Show active date range"
+            aria-label={t.dashboard.periodRange}
             aria-expanded={showRangeInfo}
             onClick={() => setShowRangeInfo((v) => !v)}
           >
             <SlidersHorizontal size={18} />
           </button>
 
-          <SlidingSegmented activeKey={period} role="group" aria-label="Dashboard period">
+          <SlidingSegmented activeKey={period} role="group" aria-label={t.dashboard.periodRange}>
             <button
               type="button"
               className={`segmented-btn ${period === 'today' ? 'is-active' : ''}`}
               onClick={() => setPeriod('today')}
             >
-              {strings.dashboard.filterToday}
+              {t.dashboard.filterToday}
             </button>
             <button
               type="button"
               className={`segmented-btn ${period === 'week' ? 'is-active' : ''}`}
               onClick={() => setPeriod('week')}
             >
-              {strings.dashboard.filterWeek}
+              {t.dashboard.filterWeek}
             </button>
             <button
               type="button"
               className={`segmented-btn ${period === 'month' ? 'is-active' : ''}`}
               onClick={() => setPeriod('month')}
             >
-              {strings.dashboard.filterMonth}
+              {t.dashboard.filterMonth}
             </button>
           </SlidingSegmented>
 
           <button
             type="button"
             className="icon-circle-btn"
-            aria-label={strings.common.refresh}
+            aria-label={t.common.refresh}
             onClick={() => {
               void loadDashboard();
               void loadMonths();
@@ -410,7 +417,7 @@ export function HomePage() {
           {canCreateSale && (
             <Link to="/sales/new" className="btn btn-primary btn-sm">
               <Plus size={16} />
-              {strings.nav.newSale}
+              {t.nav.newSale}
             </Link>
           )}
         </div>
@@ -431,12 +438,12 @@ export function HomePage() {
           }}
         >
           <span className="caption" style={{ fontSize: 13 }}>
-            Period: <strong>{formatDisplayDate(dateRange.from)}</strong> to{' '}
-            <strong>{formatDisplayDate(dateRange.to)}</strong>
+            {t.dashboard.periodRange}: <strong>{formatDisplayDate(dateRange.from, lang)}</strong>{' '}
+            {t.dashboard.toWord} <strong>{formatDisplayDate(dateRange.to, lang)}</strong>
           </span>
           <span className="caption">
-            Previous period sales:{' '}
-            {dash ? formatMoney(dash.previous_sales_total, currency) : '—'}
+            {t.dashboard.previousPeriodSales}:{' '}
+            {dash ? formatMoney(dash.previous_sales_total, dashCurr, lang) : '—'}
           </span>
         </div>
       )}
@@ -448,15 +455,17 @@ export function HomePage() {
           role="alert"
         >
           <span>{dashError}</span>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => void loadDashboard()}>
-            {strings.common.retry}
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => void loadDashboard()}
+          >
+            {t.common.retry}
           </button>
         </div>
       )}
 
-      {/* Top Bento Row */}
       <div className="bento-top">
-        {/* Hero Chart + Monthly Sales Card */}
         <motion.section
           className="glass-card bento-hero-card"
           style={{ gap: 18 }}
@@ -464,7 +473,7 @@ export function HomePage() {
         >
           <HeroSalesChart
             daily={chartDash?.daily || []}
-            currency={currency}
+            currency={dashCurr}
             loading={dashLoading}
             canCreateSale={canCreateSale}
           />
@@ -477,18 +486,22 @@ export function HomePage() {
           >
             <div className="card-head-row">
               <h3 className="card-title" style={{ fontSize: 14 }}>
-                {strings.dashboard.monthlySales}
+                {t.dashboard.monthlySales}
               </h3>
               <Link to="/reports" className="btn btn-secondary btn-sm">
-                {strings.dashboard.showMore}
+                {t.dashboard.showMore}
               </Link>
             </div>
 
             {monthsError ? (
               <div className="alert-banner alert-error" style={{ marginBlockStart: 12 }}>
                 <span>{monthsError}</span>
-                <button type="button" className="btn btn-secondary btn-sm" onClick={() => void loadMonths()}>
-                  {strings.common.retry}
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => void loadMonths()}
+                >
+                  {t.common.retry}
                 </button>
               </div>
             ) : monthsLoading ? (
@@ -524,54 +537,57 @@ export function HomePage() {
           </div>
         </motion.section>
 
-        {/* Middle Column: 2x2 KPI Tiles (Revenue, Profit, Expenses, Loss) + Cash Position */}
         <div className="bento-middle-col">
           <div className="bento-two-tiles">
             <motion.section className="glass-card kpi-tile" {...cardMotion(0.04)}>
               <div>
-                <h2 className="card-title">{strings.dashboard.revenue}</h2>
-                <span className="caption">{strings.dashboard.revenueNote}</span>
+                <h2 className="card-title">{t.dashboard.revenue}</h2>
+                <span className="caption">{t.dashboard.revenueNote}</span>
               </div>
               <div>
                 <div className="kpi-value">
-                  {dashLoading ? '—' : formatMoney(dash?.sales_total ?? 0, currency)}
+                  {dashLoading ? '—' : formatMoney(dash?.sales_total ?? 0, dashCurr, lang)}
                 </div>
-                {changeCopy && <p className="caption" style={{ margin: '4px 0 0' }}>{changeCopy}</p>}
+                {changeCopy && (
+                  <p className="caption" style={{ margin: '4px 0 0' }}>
+                    {changeCopy}
+                  </p>
+                )}
               </div>
             </motion.section>
 
             <motion.section className="glass-card kpi-tile" {...cardMotion(0.08)}>
               <div>
-                <h2 className="card-title">{strings.dashboard.profit}</h2>
-                <span className="caption">{strings.dashboard.profitNote}</span>
+                <h2 className="card-title">{t.dashboard.profit}</h2>
+                <span className="caption">{t.dashboard.profitNote}</span>
               </div>
               <div>
                 <div className={`kpi-value ${profitValue > 0 ? 'text-green' : ''}`}>
-                  {dashLoading ? '—' : formatMoney(profitValue, currency)}
+                  {dashLoading ? '—' : formatMoney(profitValue, dashCurr, lang)}
                 </div>
               </div>
             </motion.section>
 
             <motion.section className="glass-card kpi-tile" {...cardMotion(0.12)}>
               <div>
-                <h2 className="card-title">{strings.dashboard.expenses}</h2>
-                <span className="caption">{strings.dashboard.expensesNote}</span>
+                <h2 className="card-title">{t.dashboard.expenses}</h2>
+                <span className="caption">{t.dashboard.expensesNote}</span>
               </div>
               <div>
                 <div className="kpi-value">
-                  {dashLoading ? '—' : formatMoney(dash?.expenses_total ?? 0, currency)}
+                  {dashLoading ? '—' : formatMoney(dash?.expenses_total ?? 0, dashCurr, lang)}
                 </div>
               </div>
             </motion.section>
 
             <motion.section className="glass-card kpi-tile" {...cardMotion(0.16)}>
               <div>
-                <h2 className="card-title">{strings.dashboard.loss}</h2>
-                <span className="caption">{strings.dashboard.lossNote}</span>
+                <h2 className="card-title">{t.dashboard.loss}</h2>
+                <span className="caption">{t.dashboard.lossNote}</span>
               </div>
               <div>
                 <div className={`kpi-value ${lossValue > 0 ? 'text-red' : ''}`}>
-                  {dashLoading ? '—' : formatMoney(lossValue, currency)}
+                  {dashLoading ? '—' : formatMoney(lossValue, dashCurr, lang)}
                 </div>
               </div>
             </motion.section>
@@ -580,33 +596,32 @@ export function HomePage() {
           <motion.section className="glass-card bento-cash-card" {...cardMotion(0.2)}>
             <div className="card-head-row">
               <div>
-                <h2 className="card-title">{strings.dashboard.cashPosition}</h2>
+                <h2 className="card-title">{t.dashboard.cashPosition}</h2>
                 <p className="caption" style={{ margin: '2px 0 0' }}>
-                  {strings.dashboard.cashPositionNote}
+                  {t.dashboard.cashPositionNote}
                 </p>
               </div>
               <Link
                 to="/reports"
                 className="icon-circle-btn icon-circle-btn-sm"
-                aria-label="Open daily report"
+                aria-label={t.nav.reports}
               >
                 <ArrowUpRight size={17} />
               </Link>
             </div>
 
             <div className="bento-cash-value tabular">
-              {dashLoading ? '—' : formatMoney(dash?.cash_position ?? 0, currency)}
+              {dashLoading ? '—' : formatMoney(dash?.cash_position ?? 0, dashCurr, lang)}
             </div>
           </motion.section>
         </div>
 
-        {/* Right Stack: Open quotes, Open orders, Overdue invoices */}
         <div className="bento-right-stack">
           <motion.section className="glass-card stack-card" {...cardMotion(0.08)}>
             <div>
-              <h2 className="card-title">{strings.dashboard.openQuotes}</h2>
+              <h2 className="card-title">{t.dashboard.openQuotes}</h2>
               <p className="caption tabular" style={{ margin: '4px 0 0' }}>
-                {dashLoading ? '—' : formatMoney(dash?.open_quotes_value ?? 0, currency)}
+                {dashLoading ? '—' : formatMoney(dash?.open_quotes_value ?? 0, dashCurr, lang)}
               </p>
             </div>
             <div className="stack-card-bottom">
@@ -616,7 +631,7 @@ export function HomePage() {
               <Link
                 to="/sales?tab=quotes"
                 className="icon-circle-btn icon-circle-btn-sm"
-                aria-label="Quotes"
+                aria-label={t.sales.tabQuotes}
               >
                 <ArrowUpRight size={17} />
               </Link>
@@ -625,9 +640,9 @@ export function HomePage() {
 
           <motion.section className="glass-card stack-card" {...cardMotion(0.14)}>
             <div>
-              <h2 className="card-title">{strings.dashboard.openOrders}</h2>
+              <h2 className="card-title">{t.dashboard.openOrders}</h2>
               <p className="caption tabular" style={{ margin: '4px 0 0' }}>
-                {dashLoading ? '—' : formatMoney(dash?.open_orders_value ?? 0, currency)}
+                {dashLoading ? '—' : formatMoney(dash?.open_orders_value ?? 0, dashCurr, lang)}
               </p>
             </div>
             <div className="stack-card-bottom">
@@ -637,7 +652,7 @@ export function HomePage() {
               <Link
                 to="/sales?tab=orders"
                 className="icon-circle-btn icon-circle-btn-sm"
-                aria-label="Orders"
+                aria-label={t.sales.tabOrders}
               >
                 <ArrowUpRight size={17} />
               </Link>
@@ -646,19 +661,21 @@ export function HomePage() {
 
           <motion.section className="glass-card stack-card" {...cardMotion(0.2)}>
             <div>
-              <h2 className="card-title">{strings.dashboard.overdueInvoices}</h2>
+              <h2 className="card-title">{t.dashboard.overdueInvoices}</h2>
               <p className="caption tabular" style={{ margin: '4px 0 0' }}>
-                {dashLoading ? '—' : formatMoney(dash?.overdue_total ?? 0, currency)}
+                {dashLoading ? '—' : formatMoney(dash?.overdue_total ?? 0, dashCurr, lang)}
               </p>
             </div>
             <div className="stack-card-bottom">
-              <span className={`count-circle ${(dash?.overdue_count ?? 0) > 0 ? 'is-danger' : ''}`}>
+              <span
+                className={`count-circle ${(dash?.overdue_count ?? 0) > 0 ? 'is-danger' : ''}`}
+              >
                 {dashLoading ? '—' : formatNumber(dash?.overdue_count ?? 0)}
               </span>
               <Link
                 to="/invoices?filter=overdue"
                 className="icon-circle-btn icon-circle-btn-sm"
-                aria-label="View overdue invoices"
+                aria-label={t.dashboard.overdueInvoices}
               >
                 <ArrowUpRight size={17} />
               </Link>

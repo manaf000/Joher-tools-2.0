@@ -1,14 +1,16 @@
 import React, { useState } from 'react';
 import { Navigate } from 'react-router-dom';
-import { ArrowLeft, Wrench } from 'lucide-react';
+import { ArrowLeft, Package } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { useLanguage } from '../contexts/LanguageContext';
 import { requireSupabase } from '../lib/supabase';
 import { extractErrorMessage } from '../lib/format';
-import { strings } from '../constants/strings.en';
 import { MotionDiv } from '../components/MotionCard';
+import { LanguageSwitch } from '../components/LanguageSwitch';
 
 export function LoginPage() {
   const { session, loading, passwordRecovery, clearPasswordRecovery, signOut } = useAuth();
+  const { t, lang } = useLanguage();
   const [mode, setMode] = useState<'login' | 'reset'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -67,11 +69,11 @@ export function LoginPage() {
     e.preventDefault();
     setErrorMsg(null);
     if (newPassword.length < 6) {
-      setErrorMsg(strings.auth.passwordTooShort);
+      setErrorMsg(t.auth.passwordTooShort);
       return;
     }
     if (newPassword !== confirmPassword) {
-      setErrorMsg(strings.auth.passwordMismatch);
+      setErrorMsg(t.auth.passwordMismatch);
       return;
     }
     setSubmitting(true);
@@ -98,21 +100,38 @@ export function LoginPage() {
       </div>
 
       <MotionDiv className="glass-card login-card" delay={0}>
-        <div style={{ display: 'none', alignItems: 'center', gap: 10, marginBlockEnd: 18 }}>
-          <span className="brand-mark" aria-hidden="true">
-            <Wrench size={18} />
-          </span>
-          <span style={{ fontWeight: 700, fontSize: 18 }}>{strings.appName}</span>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            marginBlockEnd: 18,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span
+              className="brand-mark"
+              style={{ display: 'inline-flex' }}
+              aria-hidden="true"
+            >
+              <Package size={18} />
+            </span>
+            <span style={{ fontWeight: 700, fontSize: 17 }}>
+              {lang === 'ar' ? t.appNameAr : t.appName}
+            </span>
+          </div>
+          <LanguageSwitch />
         </div>
 
         {passwordRecovery ? (
           <form onSubmit={handleUpdatePassword} className="form-grid">
             <div>
               <h1 className="page-title" style={{ fontSize: 24 }}>
-                {strings.auth.setNewPasswordTitle}
+                {t.auth.setNewPasswordTitle}
               </h1>
               <p className="caption" style={{ fontSize: 13, marginTop: 4 }}>
-                {strings.auth.setNewPasswordSubtitle}
+                {t.auth.setNewPasswordSubtitle}
               </p>
             </div>
 
@@ -124,7 +143,7 @@ export function LoginPage() {
 
             <div className="field">
               <label className="field-label" htmlFor="new-password">
-                {strings.auth.newPassword}
+                {t.auth.newPassword}
               </label>
               <input
                 id="new-password"
@@ -140,7 +159,7 @@ export function LoginPage() {
 
             <div className="field">
               <label className="field-label" htmlFor="confirm-password">
-                {strings.auth.confirmPassword}
+                {t.auth.confirmPassword}
               </label>
               <input
                 id="confirm-password"
@@ -155,7 +174,7 @@ export function LoginPage() {
             </div>
 
             <button type="submit" className="btn btn-primary" disabled={submitting}>
-              {submitting ? strings.auth.updatingPassword : strings.auth.updatePasswordButton}
+              {submitting ? t.auth.updatingPassword : t.auth.updatePasswordButton}
             </button>
 
             <button
@@ -166,18 +185,18 @@ export function LoginPage() {
                 void signOut();
               }}
             >
-              <ArrowLeft size={16} />
-              {strings.auth.backToSignIn}
+              <ArrowLeft size={16} className="rtl-flip" />
+              {t.auth.backToSignIn}
             </button>
           </form>
         ) : mode === 'login' ? (
           <form onSubmit={handleLogin} className="form-grid">
             <div>
               <h1 className="page-title" style={{ fontSize: 24 }}>
-                {strings.auth.signInTitle}
+                {t.auth.signInTitle}
               </h1>
               <p className="caption" style={{ fontSize: 13, marginTop: 4 }}>
-                {strings.auth.signInSubtitle}
+                {t.auth.signInSubtitle}
               </p>
             </div>
 
@@ -189,12 +208,13 @@ export function LoginPage() {
 
             <div className="field">
               <label className="field-label" htmlFor="login-email">
-                {strings.auth.email}
+                {t.auth.email}
               </label>
               <input
                 id="login-email"
                 type="email"
                 className="input"
+                dir="ltr"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 required
@@ -204,7 +224,7 @@ export function LoginPage() {
 
             <div className="field">
               <label className="field-label" htmlFor="login-password">
-                {strings.auth.password}
+                {t.auth.password}
               </label>
               <input
                 id="login-password"
@@ -218,7 +238,7 @@ export function LoginPage() {
             </div>
 
             <button type="submit" className="btn btn-primary" disabled={submitting}>
-              {submitting ? strings.auth.signingIn : strings.auth.signInButton}
+              {submitting ? t.auth.signingIn : t.auth.signInButton}
             </button>
 
             <button
@@ -230,17 +250,17 @@ export function LoginPage() {
                 setMode('reset');
               }}
             >
-              {strings.auth.forgotPassword}
+              {t.auth.forgotPassword}
             </button>
           </form>
         ) : (
           <form onSubmit={handleReset} className="form-grid">
             <div>
               <h1 className="page-title" style={{ fontSize: 24 }}>
-                {strings.auth.resetTitle}
+                {t.auth.resetTitle}
               </h1>
               <p className="caption" style={{ fontSize: 13, marginTop: 4 }}>
-                {strings.auth.resetSubtitle}
+                {t.auth.resetSubtitle}
               </p>
             </div>
 
@@ -252,18 +272,19 @@ export function LoginPage() {
 
             {resetSent && (
               <div className="alert-banner alert-info" role="status">
-                {strings.auth.resetSent}
+                {t.auth.resetSent}
               </div>
             )}
 
             <div className="field">
               <label className="field-label" htmlFor="reset-email">
-                {strings.auth.email}
+                {t.auth.email}
               </label>
               <input
                 id="reset-email"
                 type="email"
                 className="input"
+                dir="ltr"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 required
@@ -272,7 +293,7 @@ export function LoginPage() {
             </div>
 
             <button type="submit" className="btn btn-primary" disabled={submitting}>
-              {submitting ? strings.auth.sendingResetLink : strings.auth.sendResetLink}
+              {submitting ? t.auth.sendingResetLink : t.auth.sendResetLink}
             </button>
 
             <button
@@ -283,8 +304,8 @@ export function LoginPage() {
                 setMode('login');
               }}
             >
-              <ArrowLeft size={16} />
-              {strings.auth.backToSignIn}
+              <ArrowLeft size={16} className="rtl-flip" />
+              {t.auth.backToSignIn}
             </button>
           </form>
         )}

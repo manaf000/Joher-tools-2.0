@@ -1,44 +1,65 @@
-export function formatMoney(amount: number | null | undefined, currency = 'YER'): string {
-  const num = Number(amount ?? 0);
-  const safe = Number.isFinite(num) ? num : 0;
-  const code = (currency || 'YER').toUpperCase();
-  try {
-    return new Intl.NumberFormat('en-YE-u-nu-latn', {
-      style: 'currency',
-      currency: code,
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    }).format(safe);
-  } catch {
-    return `${code} ${safe.toFixed(2)}`;
+export type AppLang = 'en' | 'ar';
+
+export function getCurrencyDisplaySymbol(code: string, lang: AppLang = 'en'): string {
+  const upper = (code || 'YER').trim().toUpperCase();
+  if (lang === 'ar') {
+    if (upper === 'YER') return 'ر.ي';
+    if (upper === 'SAR') return 'ر.س';
+    if (upper === 'USD') return '$';
   }
+  if (upper === 'USD') return '$';
+  return upper;
 }
 
-export function formatNumber(value: number | null | undefined, decimals = 0): string {
+export function formatMoney(
+  amount: number | string | null | undefined,
+  currency = 'YER',
+  lang: AppLang = 'en'
+): string {
+  const num = Number(amount ?? 0);
+  const safe = Number.isFinite(num) ? num : 0;
+  const code = (currency || 'YER').trim().toUpperCase();
+  const formatted = new Intl.NumberFormat('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(safe);
+
+  if (lang === 'ar') {
+    const sym = getCurrencyDisplaySymbol(code, 'ar');
+    return `${formatted} ${sym}`;
+  }
+  if (code === 'USD') {
+    return `$${formatted}`;
+  }
+  return `${code} ${formatted}`;
+}
+
+export function formatNumber(value: number | string | null | undefined, decimals = 0): string {
   const num = Number(value ?? 0);
   const safe = Number.isFinite(num) ? num : 0;
-  return new Intl.NumberFormat('en-YE-u-nu-latn', {
+  return new Intl.NumberFormat('en-US', {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
   }).format(safe);
 }
 
 export function formatMoneyParts(
-  amount: number | null | undefined,
-  currency = 'YER'
+  amount: number | string | null | undefined,
+  currency = 'YER',
+  lang: AppLang = 'en'
 ): { currency: string; value: string } {
   const num = Number(amount ?? 0);
   const safe = Number.isFinite(num) ? num : 0;
-  const code = (currency || 'YER').toUpperCase();
-  const value = new Intl.NumberFormat('en-YE-u-nu-latn', {
+  const code = (currency || 'YER').trim().toUpperCase();
+  const value = new Intl.NumberFormat('en-US', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   }).format(safe);
-  return { currency: code, value };
+  return { currency: getCurrencyDisplaySymbol(code, lang), value };
 }
 
 export function getTodayInTimezone(timeZone?: string | null): string {
-  const tz = timeZone && timeZone.trim() ? timeZone.trim() : 'Asia/Dubai';
+  const tz = timeZone && timeZone.trim() ? timeZone.trim() : 'Asia/Aden';
   try {
     return new Intl.DateTimeFormat('en-CA', {
       timeZone: tz,
@@ -48,7 +69,7 @@ export function getTodayInTimezone(timeZone?: string | null): string {
     }).format(new Date());
   } catch {
     return new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Dubai',
+      timeZone: 'Asia/Aden',
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
@@ -56,7 +77,10 @@ export function getTodayInTimezone(timeZone?: string | null): string {
   }
 }
 
-export function formatDisplayDate(ymd: string | null | undefined): string {
+export function formatDisplayDate(
+  ymd: string | null | undefined,
+  lang: AppLang = 'en'
+): string {
   if (!ymd) return '—';
   const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(ymd);
   if (!match) return ymd;
@@ -64,7 +88,7 @@ export function formatDisplayDate(ymd: string | null | undefined): string {
   const month = Number(match[2]) - 1;
   const day = Number(match[3]);
   const date = new Date(Date.UTC(year, month, day));
-  return new Intl.DateTimeFormat('en-GB', {
+  return new Intl.DateTimeFormat(lang === 'ar' ? 'ar-YE-u-nu-latn' : 'en-GB', {
     timeZone: 'UTC',
     day: 'numeric',
     month: 'short',
@@ -72,7 +96,10 @@ export function formatDisplayDate(ymd: string | null | undefined): string {
   }).format(date);
 }
 
-export function formatShortDate(ymd: string | null | undefined): string {
+export function formatShortDate(
+  ymd: string | null | undefined,
+  lang: AppLang = 'en'
+): string {
   if (!ymd) return '';
   const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(ymd);
   if (!match) return ymd;
@@ -80,20 +107,24 @@ export function formatShortDate(ymd: string | null | undefined): string {
   const month = Number(match[2]) - 1;
   const day = Number(match[3]);
   const date = new Date(Date.UTC(year, month, day));
-  return new Intl.DateTimeFormat('en-GB', {
+  return new Intl.DateTimeFormat(lang === 'ar' ? 'ar-YE-u-nu-latn' : 'en-GB', {
     timeZone: 'UTC',
     day: 'numeric',
     month: 'short',
   }).format(date);
 }
 
-export function formatTimestamp(iso: string | null | undefined, timeZone?: string | null): string {
+export function formatTimestamp(
+  iso: string | null | undefined,
+  timeZone?: string | null,
+  lang: AppLang = 'en'
+): string {
   if (!iso) return '—';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
   try {
-    return new Intl.DateTimeFormat('en-GB', {
-      timeZone: timeZone || 'Asia/Dubai',
+    return new Intl.DateTimeFormat(lang === 'ar' ? 'ar-YE-u-nu-latn' : 'en-GB', {
+      timeZone: timeZone || 'Asia/Aden',
       day: 'numeric',
       month: 'short',
       year: 'numeric',
@@ -130,26 +161,30 @@ export function shiftYearMonth(yearMonth: string, deltaMonths: number): string {
   return dt.toISOString().slice(0, 7);
 }
 
-export function formatYearMonthLabel(yearMonth: string): string {
+export function formatYearMonthLabel(yearMonth: string, lang: AppLang = 'en'): string {
   const [y, m] = yearMonth.split('-').map(Number);
   const dt = new Date(Date.UTC(y, m - 1, 1));
-  return new Intl.DateTimeFormat('en-GB', {
+  return new Intl.DateTimeFormat(lang === 'ar' ? 'ar-YE-u-nu-latn' : 'en-GB', {
     timeZone: 'UTC',
     month: 'long',
     year: 'numeric',
   }).format(dt);
 }
 
-export function formatShortMonthLabel(yearMonth: string): string {
+export function formatShortMonthLabel(yearMonth: string, lang: AppLang = 'en'): string {
   const [y, m] = yearMonth.split('-').map(Number);
   const dt = new Date(Date.UTC(y, m - 1, 1));
-  return new Intl.DateTimeFormat('en-GB', {
+  return new Intl.DateTimeFormat(lang === 'ar' ? 'ar-YE-u-nu-latn' : 'en-GB', {
     timeZone: 'UTC',
     month: 'short',
   }).format(dt);
 }
 
-export function getLastNMonths(todayYmd: string, count: number): { ym: string; label: string; from: string; to: string }[] {
+export function getLastNMonths(
+  todayYmd: string,
+  count: number,
+  lang: AppLang = 'en'
+): { ym: string; label: string; from: string; to: string }[] {
   const currentYm = todayYmd.slice(0, 7);
   const result: { ym: string; label: string; from: string; to: string }[] = [];
   for (let i = count - 1; i >= 0; i -= 1) {
@@ -158,7 +193,7 @@ export function getLastNMonths(todayYmd: string, count: number): { ym: string; l
     const to = ym === currentYm ? todayYmd : getMonthEndYMD(ym);
     result.push({
       ym,
-      label: formatShortMonthLabel(ym),
+      label: formatShortMonthLabel(ym, lang),
       from,
       to,
     });
@@ -169,7 +204,7 @@ export function getLastNMonths(todayYmd: string, count: number): { ym: string; l
 function normalizeErrorText(msg: string): string {
   const trimmed = msg.trim();
   if (/^failed to fetch$/i.test(trimmed) || /networkerror|load failed|fetch failed/i.test(trimmed)) {
-    return 'Unable to reach Supabase (Failed to fetch). Check that your Supabase project is active (not paused or deleted) and that VITE_SUPABASE_URL in Secrets matches your project URL.';
+    return 'Unable to reach server (Failed to fetch). Check your internet connection and Supabase configuration.';
   }
   return trimmed;
 }

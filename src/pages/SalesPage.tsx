@@ -1,37 +1,59 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { ClipboardList, FileCheck2, Plus, Search, ShoppingBag, Trash2 } from 'lucide-react';
+import {
+  ClipboardList,
+  Download,
+  Edit3,
+  FileCheck2,
+  Plus,
+  Search,
+  ShoppingBag,
+  Trash2,
+} from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { useLanguage } from '../contexts/LanguageContext';
 import { useToast } from '../contexts/ToastContext';
 import { requireSupabase } from '../lib/supabase';
+import { CURRENCIES, normalizeCurrency, sumByCurrency } from '../lib/currency';
 import {
   extractErrorMessage,
   formatDisplayDate,
   formatMoney,
   getMonthStartYMD,
 } from '../lib/format';
-import { strings } from '../constants/strings.en';
+import { exportToXlsx } from '../lib/excel';
 import { getPermissions } from '../lib/permissions';
-import {
-  deleteSalesDocument,
-  isDeletePermissionError,
-} from '../lib/salesDelete';
 import type { Invoice, Order, Quote } from '../types/database';
-import { OrderStatusBadge, QuoteStatusBadge, StatusBadge } from '../components/StatusBadge';
-import { DeleteSalesModal, type SalesDeleteTarget } from '../components/DeleteSalesModal';
+import {
+  OrderStatusBadge,
+  QuoteStatusBadge,
+  StatusBadge,
+  UrgencyBadge,
+} from '../components/StatusBadge';
+import { DeleteRecordModal } from '../components/DeleteRecordModal';
 import { MotionDiv, MotionSection } from '../components/MotionCard';
 import { SlidingSegmented } from '../components/SlidingSegmented';
+import { PageSettingsButton } from '../components/PageSettingsDrawer';
 
 type SalesTab = 'sales' | 'quotes' | 'orders';
 const PAGE_SIZE = 50;
 
+interface DeleteTargetState {
+  kind: 'sale' | 'quote' | 'order';
+  id: string;
+  docNumber: string;
+  hasPayments?: boolean;
+}
+
 export function SalesPage() {
-  const { role, currency, today } = useAuth();
+  const { role, today } = useAuth();
+  const { t, lang, localizedName } = useLanguage();
   const { showToast } = useToast();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const perms = getPermissions(role);
   const canCreate = perms.canCreateSale;
+  const canEdit = perms.canManageSalesDocs;
   const canDelete = perms.canDeleteSales;
 
   const rawTab = searchParams.get('tab');
@@ -60,10 +82,9 @@ export function SalesPage() {
   const [error, setError] = useState<string | null>(null);
   const seqRef = useRef(0);
 
-  const [deleteTarget, setDeleteTarget] = useState<SalesDeleteTarget | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<DeleteTargetState | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
-  const [deletePermMissing, setDeletePermMissing] = useState(false);
 
   useEffect(() => {
     const next = searchParams.get('filter') || 'all';
@@ -114,7 +135,7 @@ export function SalesPage() {
           const { data: custRows, error: custErr } = await sb
             .from('customers')
             .select('id')
-            .ilike('name', `%${q}%`)
+            .or(`name.ilike.%${q}%,name_ar.ilike.%${q}%,company_name.ilike.%${q}%`)
             .limit(100);
           if (custErr) throw custErr;
           if (seq !== seqRef.current) return;
@@ -124,7 +145,7 @@ export function SalesPage() {
         if (activeTab === 'quotes') {
           let query = sb
             .from('quotes')
-            .select('*, customers(name)')
+            .select('*, customers(name, name_ar)')
             .order('quote_date', { ascending: false })
             .order('created_at', { ascending: false })
             .range(offset, offset + PAGE_SIZE - 1);
@@ -159,7 +180,7 @@ export function SalesPage() {
         } else if (activeTab === 'orders') {
           let query = sb
             .from('orders')
-            .select('*, customers(name)')
+            .select('*, customers(name, name_ar)')
             .order('order_date', { ascending: false })
             .order('created_at', { ascending: false })
             .range(offset, offset + PAGE_SIZE - 1);
@@ -190,7 +211,7 @@ export function SalesPage() {
         } else {
           let query = sb
             .from('invoices')
-            .select('*, customers(name)')
+            .select('*, customers(name, name_ar)')
             .order('invoice_date', { ascending: false })
             .order('created_at', { ascending: false })
             .range(offset, offset + PAGE_SIZE - 1);
@@ -239,19 +260,23 @@ export function SalesPage() {
   );
 
   useEffect(() => {
-    const t = window.setTimeout(() => {
+    const timer = window.setTimeout(() => {
       void fetchTabRows(0, false);
     }, 200);
-    return () => window.clearTimeout(t);
+    return () => window.clearTimeout(timer);
   }, [fetchTabRows]);
 
   const handleDelete = async () => {
     if (!deleteTarget) return;
     setDeleting(true);
     setDeleteError(null);
-    setDeletePermMissing(false);
     try {
-      await deleteSalesDocument(deleteTarget.kind, deleteTarget.id);
+      const sb = requireSupabase();
+      const { error: err } = await sb.rpc('delete_sales_document', {
+        p_kind: deleteTarget.kind,
+        p_id: deleteTarget.id,
+      });
+      if (err) throw err;
       if (deleteTarget.kind === 'sale') {
         setSalesRows((prev) => prev.filter((item) => item.id !== deleteTarget.id));
       } else if (deleteTarget.kind === 'quote') {
@@ -259,53 +284,154 @@ export function SalesPage() {
       } else {
         setOrders((prev) => prev.filter((item) => item.id !== deleteTarget.id));
       }
-      showToast('Record deleted', 'success');
+      showToast(t.common.deleted, 'success');
       setDeleteTarget(null);
     } catch (err) {
       setDeleteError(extractErrorMessage(err));
-      setDeletePermMissing(isDeletePermissionError(err));
     } finally {
       setDeleting(false);
     }
   };
 
+  // Safe per-currency summaries (never mix currencies)
+  const currencyTotals = useMemo(() => {
+    if (activeTab === 'quotes') {
+      return sumByCurrency(quotes, (q) => q.currency, (q) => q.total);
+    }
+    if (activeTab === 'orders') {
+      return sumByCurrency(
+        orders.filter((o) => o.status !== 'cancelled'),
+        (o) => o.currency,
+        (o) => o.total
+      );
+    }
+    return sumByCurrency(
+      salesRows.filter((s) => s.status !== 'void'),
+      (s) => s.currency,
+      (s) => s.total
+    );
+  }, [activeTab, quotes, orders, salesRows]);
+
+  const handleExport = async () => {
+    try {
+      if (activeTab === 'quotes') {
+        if (quotes.length === 0) {
+          showToast(t.common.noDataToExport, 'error');
+          return;
+        }
+        await exportToXlsx(
+          'johar-tools-quotes.xlsx',
+          'Quotes',
+          [
+            { key: 'number', header: t.sales.quoteNumber, width: 18, getValue: (q) => q.quote_number },
+            {
+              key: 'customer',
+              header: t.sales.customer,
+              width: 26,
+              getValue: (q) => (q.customers ? localizedName(q.customers) : ''),
+            },
+            { key: 'date', header: t.sales.quoteDate, width: 14, getValue: (q) => q.quote_date },
+            { key: 'valid', header: t.sales.validUntil, width: 14, getValue: (q) => q.valid_until },
+            { key: 'status', header: t.common.status, width: 14, getValue: (q) => q.status },
+            { key: 'currency', header: t.common.currency, width: 10, getValue: (q) => normalizeCurrency(q.currency) },
+            { key: 'total', header: t.common.total, width: 16, getValue: (q) => Number(q.total || 0) },
+          ],
+          quotes
+        );
+      } else if (activeTab === 'orders') {
+        if (orders.length === 0) {
+          showToast(t.common.noDataToExport, 'error');
+          return;
+        }
+        await exportToXlsx(
+          'johar-tools-orders.xlsx',
+          'Orders',
+          [
+            { key: 'number', header: t.sales.orderNumber, width: 18, getValue: (o) => o.order_number },
+            {
+              key: 'customer',
+              header: t.sales.customer,
+              width: 26,
+              getValue: (o) => (o.customers ? localizedName(o.customers) : ''),
+            },
+            { key: 'date', header: t.sales.orderDate, width: 14, getValue: (o) => o.order_date },
+            { key: 'expected', header: t.sales.expectedDate, width: 14, getValue: (o) => o.expected_date || '' },
+            { key: 'status', header: t.common.status, width: 14, getValue: (o) => o.status },
+            { key: 'currency', header: t.common.currency, width: 10, getValue: (o) => normalizeCurrency(o.currency) },
+            { key: 'total', header: t.common.total, width: 16, getValue: (o) => Number(o.total || 0) },
+          ],
+          orders
+        );
+      } else {
+        if (salesRows.length === 0) {
+          showToast(t.common.noDataToExport, 'error');
+          return;
+        }
+        await exportToXlsx(
+          'johar-tools-sales.xlsx',
+          'Sales',
+          [
+            { key: 'number', header: t.sales.invoiceNumber, width: 18, getValue: (s) => s.invoice_number },
+            {
+              key: 'customer',
+              header: t.sales.customer,
+              width: 26,
+              getValue: (s) => (s.customers ? localizedName(s.customers) : ''),
+            },
+            { key: 'date', header: t.sales.invoiceDate, width: 14, getValue: (s) => s.invoice_date },
+            { key: 'status', header: t.common.status, width: 14, getValue: (s) => s.status },
+            { key: 'currency', header: t.common.currency, width: 10, getValue: (s) => normalizeCurrency(s.currency) },
+            { key: 'total', header: t.common.total, width: 16, getValue: (s) => Number(s.total || 0) },
+            {
+              key: 'balance',
+              header: t.sales.balance,
+              width: 16,
+              getValue: (s) =>
+                s.status === 'void' ? 0 : Math.max(0, Number(s.total) - Number(s.amount_paid)),
+            },
+          ],
+          salesRows
+        );
+      }
+      showToast(t.common.exportedToast, 'success');
+    } catch (err) {
+      showToast(extractErrorMessage(err), 'error');
+    }
+  };
+
   const saleChips = [
-    { key: 'all', label: strings.sales.statusAll },
-    { key: 'open', label: strings.sales.statusPaymentDue },
-    { key: 'direct', label: strings.sales.statusDirect },
-    { key: 'credit', label: strings.sales.statusCredit },
-    { key: 'paid', label: strings.sales.statusPaid },
-    { key: 'unpaid', label: strings.sales.statusUnpaid },
-    { key: 'partial', label: strings.sales.statusPartial },
-    { key: 'overdue', label: strings.sales.statusOverdue },
-    { key: 'void', label: strings.sales.statusVoid },
+    { key: 'all', label: t.sales.statusAll },
+    { key: 'open', label: t.sales.statusPaymentDue },
+    { key: 'direct', label: t.sales.statusDirect },
+    { key: 'credit', label: t.sales.statusCredit },
+    { key: 'paid', label: t.sales.statusPaid },
+    { key: 'unpaid', label: t.sales.statusUnpaid },
+    { key: 'partial', label: t.sales.statusPartial },
+    { key: 'overdue', label: t.sales.statusOverdue },
+    { key: 'void', label: t.sales.statusVoid },
   ];
 
   const quoteChips = [
-    { key: 'all', label: strings.sales.statusAll },
-    { key: 'open', label: strings.sales.statusOpen },
-    { key: 'accepted', label: strings.sales.statusAccepted },
-    { key: 'rejected', label: strings.sales.statusRejected },
-    { key: 'converted', label: strings.sales.statusConverted },
-    { key: 'expired', label: strings.sales.statusExpired },
+    { key: 'all', label: t.sales.statusAll },
+    { key: 'open', label: t.sales.statusOpen },
+    { key: 'accepted', label: t.sales.statusAccepted },
+    { key: 'rejected', label: t.sales.statusRejected },
+    { key: 'converted', label: t.sales.statusConverted },
+    { key: 'expired', label: t.sales.statusExpired },
   ];
 
   const orderChips = [
-    { key: 'all', label: strings.sales.statusAll },
-    { key: 'open', label: strings.sales.statusOpen },
-    { key: 'invoiced', label: strings.sales.statusInvoiced },
-    { key: 'cancelled', label: strings.sales.statusCancelled },
+    { key: 'all', label: t.sales.statusAll },
+    { key: 'open', label: t.sales.statusOpen },
+    { key: 'invoiced', label: t.sales.statusInvoiced },
+    { key: 'cancelled', label: t.sales.statusCancelled },
   ];
 
   const activeChips =
     activeTab === 'quotes' ? quoteChips : activeTab === 'orders' ? orderChips : saleChips;
 
   const currentLength =
-    activeTab === 'quotes'
-      ? quotes.length
-      : activeTab === 'orders'
-        ? orders.length
-        : salesRows.length;
+    activeTab === 'quotes' ? quotes.length : activeTab === 'orders' ? orders.length : salesRows.length;
 
   const primaryCreateTo =
     activeTab === 'quotes'
@@ -316,17 +442,22 @@ export function SalesPage() {
 
   const primaryCreateLabel =
     activeTab === 'quotes'
-      ? strings.sales.newQuote
+      ? t.sales.newQuote
       : activeTab === 'orders'
-        ? strings.sales.newOrder
-        : strings.nav.newSale;
+        ? t.sales.newOrder
+        : t.nav.newSale;
+
+  const activePageSettingKey =
+    activeTab === 'quotes' ? 'quotes' : activeTab === 'orders' ? 'orders' : 'invoices';
+
+  const summaryCurrencies = CURRENCIES.filter((c) => (currencyTotals[c] ?? 0) > 0);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
       <div className="page-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
-          <h1 className="page-title">{strings.sales.title}</h1>
-          <SlidingSegmented activeKey={activeTab} role="tablist" aria-label="Sales sections">
+          <h1 className="page-title">{t.sales.title}</h1>
+          <SlidingSegmented activeKey={activeTab} role="tablist" aria-label={t.sales.title}>
             <button
               type="button"
               role="tab"
@@ -334,7 +465,7 @@ export function SalesPage() {
               className={`segmented-btn ${activeTab === 'sales' ? 'is-active' : ''}`}
               onClick={() => setTab('sales')}
             >
-              {strings.sales.tabSales}
+              {t.sales.tabSales}
             </button>
             <button
               type="button"
@@ -343,7 +474,7 @@ export function SalesPage() {
               className={`segmented-btn ${activeTab === 'quotes' ? 'is-active' : ''}`}
               onClick={() => setTab('quotes')}
             >
-              {strings.sales.tabQuotes}
+              {t.sales.tabQuotes}
             </button>
             <button
               type="button"
@@ -352,17 +483,29 @@ export function SalesPage() {
               className={`segmented-btn ${activeTab === 'orders' ? 'is-active' : ''}`}
               onClick={() => setTab('orders')}
             >
-              {strings.sales.tabOrders}
+              {t.sales.tabOrders}
             </button>
           </SlidingSegmented>
         </div>
 
-        {canCreate && (
-          <Link to={primaryCreateTo} className="btn btn-primary">
-            <Plus size={18} />
-            {primaryCreateLabel}
-          </Link>
-        )}
+        <div className="filter-row">
+          <PageSettingsButton page={activePageSettingKey} />
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => void handleExport()}
+            disabled={currentLength === 0}
+          >
+            <Download size={15} />
+            {t.common.exportExcel}
+          </button>
+          {canCreate && (
+            <Link to={primaryCreateTo} className="btn btn-primary">
+              <Plus size={18} />
+              {primaryCreateLabel}
+            </Link>
+          )}
+        </div>
       </div>
 
       <MotionSection className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -372,41 +515,41 @@ export function SalesPage() {
             <input
               type="search"
               className="input"
-              placeholder={strings.sales.searchPlaceholder}
+              placeholder={t.sales.searchPlaceholder}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              aria-label={strings.sales.searchPlaceholder}
+              aria-label={t.sales.searchPlaceholder}
             />
           </div>
 
-          <SlidingSegmented activeKey={dateMode} role="group" aria-label="Date range mode">
+          <SlidingSegmented activeKey={dateMode} role="group" aria-label={t.common.date}>
             <button
               type="button"
               className={`segmented-btn ${dateMode === 'today' ? 'is-active' : ''}`}
               onClick={() => setDateMode('today')}
             >
-              {strings.sales.dateToday}
+              {t.sales.dateToday}
             </button>
             <button
               type="button"
               className={`segmented-btn ${dateMode === 'month' ? 'is-active' : ''}`}
               onClick={() => setDateMode('month')}
             >
-              {strings.sales.dateThisMonth}
+              {t.sales.dateThisMonth}
             </button>
             <button
               type="button"
               className={`segmented-btn ${dateMode === 'all' ? 'is-active' : ''}`}
               onClick={() => setDateMode('all')}
             >
-              {strings.sales.dateAll}
+              {t.sales.dateAll}
             </button>
             <button
               type="button"
               className={`segmented-btn ${dateMode === 'custom' ? 'is-active' : ''}`}
               onClick={() => setDateMode('custom')}
             >
-              {strings.sales.dateCustom}
+              {t.sales.dateCustom}
             </button>
           </SlidingSegmented>
         </div>
@@ -415,7 +558,7 @@ export function SalesPage() {
           <div className="form-grid form-grid-2">
             <div className="field">
               <label className="field-label" htmlFor="sales-from">
-                {strings.sales.from}
+                {t.sales.from}
               </label>
               <input
                 id="sales-from"
@@ -427,7 +570,7 @@ export function SalesPage() {
             </div>
             <div className="field">
               <label className="field-label" htmlFor="sales-to">
-                {strings.sales.to}
+                {t.sales.to}
               </label>
               <input
                 id="sales-to"
@@ -440,7 +583,7 @@ export function SalesPage() {
           </div>
         )}
 
-        <div className="chip-row" role="group" aria-label="Status filter">
+        <div className="chip-row" role="group" aria-label={t.common.status}>
           {activeChips.map((chip) => (
             <button
               key={chip.key}
@@ -452,6 +595,19 @@ export function SalesPage() {
             </button>
           ))}
         </div>
+
+        {summaryCurrencies.length > 0 && (
+          <div className="nested-tile filter-row" style={{ justifyContent: 'space-between' }}>
+            <span className="caption" style={{ fontWeight: 700 }}>
+              {t.common.total}
+            </span>
+            <div className="filter-row tabular-nums" style={{ fontWeight: 700, fontSize: 14 }}>
+              {summaryCurrencies.map((c) => (
+                <span key={c}>{formatMoney(currencyTotals[c], c, lang)}</span>
+              ))}
+            </div>
+          </div>
+        )}
 
         {loading && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -469,7 +625,7 @@ export function SalesPage() {
               className="btn btn-secondary btn-sm"
               onClick={() => void fetchTabRows(0, false)}
             >
-              {strings.common.retry}
+              {t.common.retry}
             </button>
           </div>
         )}
@@ -487,13 +643,13 @@ export function SalesPage() {
             </div>
             <p style={{ margin: 0, fontWeight: 700, fontSize: 16 }}>
               {activeTab === 'quotes'
-                ? strings.sales.emptyQuotes
+                ? t.sales.emptyQuotes
                 : activeTab === 'orders'
-                  ? strings.sales.emptyOrders
-                  : strings.sales.emptySales}
+                  ? t.sales.emptyOrders
+                  : t.sales.emptySales}
             </p>
             <p className="caption">
-              {activeTab === 'sales' ? strings.sales.emptySalesBody : strings.sales.emptyBody}
+              {activeTab === 'sales' ? t.sales.emptySalesBody : t.sales.emptyBody}
             </p>
             {canCreate && (
               <Link to={primaryCreateTo} className="btn btn-primary btn-sm">
@@ -508,116 +664,140 @@ export function SalesPage() {
         {!loading && !error && activeTab === 'quotes' && quotes.length > 0 && (
           <>
             <div className="mobile-cards-list">
-              {quotes.map((q, idx) => (
-                <MotionDiv
-                  key={q.id}
-                  className="mobile-card-item"
-                  style={{ cursor: 'pointer' }}
-                  onClick={() => navigate(`/sales/quote/${q.id}`)}
-                  delay={Math.min(idx * 0.03, 0.24)}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                    <strong>{q.quote_number}</strong>
-                    <QuoteStatusBadge status={q.status} validUntil={q.valid_until} today={today} />
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                    <span>{q.customers?.name || '—'}</span>
-                    <strong className="tabular">{formatMoney(q.total, currency)}</strong>
-                  </div>
-                  <div
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      gap: 8,
-                    }}
+              {quotes.map((q, idx) => {
+                const curr = normalizeCurrency(q.currency);
+                const editable = canEdit && (q.status === 'open' || q.status === 'accepted');
+                return (
+                  <MotionDiv
+                    key={q.id}
+                    className="mobile-card-item"
+                    style={{ cursor: 'pointer' }}
+                    onClick={() => navigate(`/sales/quote/${q.id}`)}
+                    delay={Math.min(idx * 0.03, 0.24)}
                   >
-                    <span className="caption">
-                      {formatDisplayDate(q.quote_date)} · Valid until {formatDisplayDate(q.valid_until)}
-                    </span>
-                    {canDelete && (
-                      <button
-                        type="button"
-                        className="btn-trash-subtle"
-                        aria-label={`Delete ${q.quote_number}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setDeleteError(null);
-                          setDeleteTarget({
-                            kind: 'quote',
-                            id: q.id,
-                            docNumber: q.quote_number,
-                            customerName: q.customers?.name || '—',
-                            total: q.total,
-                          });
-                        }}
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    )}
-                  </div>
-                </MotionDiv>
-              ))}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                      <strong>
+                        <bdi dir="ltr">{q.quote_number}</bdi>
+                      </strong>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        <UrgencyBadge urgency={q.urgency} />
+                        <QuoteStatusBadge status={q.status} validUntil={q.valid_until} today={today} />
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                      <span>{q.customers ? localizedName(q.customers) : '—'}</span>
+                      <strong className="tabular-nums">{formatMoney(q.total, curr, lang)}</strong>
+                    </div>
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 8,
+                      }}
+                    >
+                      <span className="caption">
+                        {formatDisplayDate(q.quote_date, lang)} · {formatDisplayDate(q.valid_until, lang)}
+                      </span>
+                      <div className="filter-row" onClick={(e) => e.stopPropagation()}>
+                        {editable && (
+                          <Link to={`/sales/edit/quote/${q.id}`} className="btn btn-secondary btn-sm">
+                            <Edit3 size={14} />
+                          </Link>
+                        )}
+                        {canDelete && (
+                          <button
+                            type="button"
+                            className="btn-trash-subtle"
+                            aria-label={t.common.delete}
+                            onClick={() => {
+                              setDeleteError(null);
+                              setDeleteTarget({ kind: 'quote', id: q.id, docNumber: q.quote_number });
+                            }}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </MotionDiv>
+                );
+              })}
             </div>
 
             <div className="desktop-table-wrap">
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>{strings.sales.quoteNumber}</th>
-                    <th>{strings.sales.customer}</th>
-                    <th>{strings.sales.quoteDate}</th>
-                    <th>{strings.sales.validUntil}</th>
-                    <th>{strings.common.status}</th>
-                    <th className="text-end">{strings.common.total}</th>
-                    {canDelete && <th className="text-end">{strings.common.actions}</th>}
+                    <th>{t.sales.quoteNumber}</th>
+                    <th>{t.sales.customer}</th>
+                    <th>{t.sales.quoteDate}</th>
+                    <th>{t.sales.validUntil}</th>
+                    <th>{t.common.status}</th>
+                    <th className="text-end">{t.common.total}</th>
+                    {(canEdit || canDelete) && <th className="text-end">{t.common.actions}</th>}
                   </tr>
                 </thead>
                 <tbody>
-                  {quotes.map((q) => (
-                    <tr
-                      key={q.id}
-                      className="is-clickable"
-                      onClick={() => navigate(`/sales/quote/${q.id}`)}
-                    >
-                      <td style={{ fontWeight: 700 }}>{q.quote_number}</td>
-                      <td>{q.customers?.name || '—'}</td>
-                      <td>{formatDisplayDate(q.quote_date)}</td>
-                      <td>{formatDisplayDate(q.valid_until)}</td>
-                      <td>
-                        <QuoteStatusBadge status={q.status} validUntil={q.valid_until} today={today} />
-                      </td>
-                      <td className="text-end tabular" style={{ fontWeight: 700 }}>
-                        {formatMoney(q.total, currency)}
-                      </td>
-                      {canDelete && (
-                        <td
-                          className="text-end"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                          }}
-                        >
-                          <button
-                            type="button"
-                            className="btn-trash-subtle"
-                            aria-label={`Delete ${q.quote_number}`}
-                            onClick={() => {
-                              setDeleteError(null);
-                              setDeleteTarget({
-                                kind: 'quote',
-                                id: q.id,
-                                docNumber: q.quote_number,
-                                customerName: q.customers?.name || '—',
-                                total: q.total,
-                              });
-                            }}
-                          >
-                            <Trash2 size={14} />
-                          </button>
+                  {quotes.map((q) => {
+                    const curr = normalizeCurrency(q.currency);
+                    const editable = canEdit && (q.status === 'open' || q.status === 'accepted');
+                    return (
+                      <tr
+                        key={q.id}
+                        className="is-clickable"
+                        onClick={() => navigate(`/sales/quote/${q.id}`)}
+                      >
+                        <td style={{ fontWeight: 700 }}>
+                          <bdi dir="ltr">{q.quote_number}</bdi>
                         </td>
-                      )}
-                    </tr>
-                  ))}
+                        <td>{q.customers ? localizedName(q.customers) : '—'}</td>
+                        <td>{formatDisplayDate(q.quote_date, lang)}</td>
+                        <td>{formatDisplayDate(q.valid_until, lang)}</td>
+                        <td>
+                          <div style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap' }}>
+                            <QuoteStatusBadge status={q.status} validUntil={q.valid_until} today={today} />
+                            <UrgencyBadge urgency={q.urgency} />
+                          </div>
+                        </td>
+                        <td className="text-end tabular-nums" style={{ fontWeight: 700 }}>
+                          {formatMoney(q.total, curr, lang)}
+                        </td>
+                        {(canEdit || canDelete) && (
+                          <td className="text-end" onClick={(e) => e.stopPropagation()}>
+                            <div style={{ display: 'inline-flex', gap: 6 }}>
+                              {editable && (
+                                <Link
+                                  to={`/sales/edit/quote/${q.id}`}
+                                  className="btn btn-secondary btn-sm"
+                                  aria-label={t.common.edit}
+                                >
+                                  <Edit3 size={14} />
+                                </Link>
+                              )}
+                              {canDelete && (
+                                <button
+                                  type="button"
+                                  className="btn-trash-subtle"
+                                  aria-label={t.common.delete}
+                                  onClick={() => {
+                                    setDeleteError(null);
+                                    setDeleteTarget({
+                                      kind: 'quote',
+                                      id: q.id,
+                                      docNumber: q.quote_number,
+                                    });
+                                  }}
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -628,117 +808,141 @@ export function SalesPage() {
         {!loading && !error && activeTab === 'orders' && orders.length > 0 && (
           <>
             <div className="mobile-cards-list">
-              {orders.map((o, idx) => (
-                <MotionDiv
-                  key={o.id}
-                  className="mobile-card-item"
-                  style={{ cursor: 'pointer' }}
-                  onClick={() => navigate(`/sales/order/${o.id}`)}
-                  delay={Math.min(idx * 0.03, 0.24)}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                    <strong>{o.order_number}</strong>
-                    <OrderStatusBadge status={o.status} />
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                    <span>{o.customers?.name || '—'}</span>
-                    <strong className="tabular">{formatMoney(o.total, currency)}</strong>
-                  </div>
-                  <div
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      gap: 8,
-                    }}
+              {orders.map((o, idx) => {
+                const curr = normalizeCurrency(o.currency);
+                const editable = canEdit && o.status === 'open';
+                return (
+                  <MotionDiv
+                    key={o.id}
+                    className="mobile-card-item"
+                    style={{ cursor: 'pointer' }}
+                    onClick={() => navigate(`/sales/order/${o.id}`)}
+                    delay={Math.min(idx * 0.03, 0.24)}
                   >
-                    <span className="caption">
-                      {formatDisplayDate(o.order_date)}
-                      {o.expected_date ? ` · Expected ${formatDisplayDate(o.expected_date)}` : ''}
-                    </span>
-                    {canDelete && (
-                      <button
-                        type="button"
-                        className="btn-trash-subtle"
-                        aria-label={`Delete ${o.order_number}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setDeleteError(null);
-                          setDeleteTarget({
-                            kind: 'order',
-                            id: o.id,
-                            docNumber: o.order_number,
-                            customerName: o.customers?.name || '—',
-                            total: o.total,
-                          });
-                        }}
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    )}
-                  </div>
-                </MotionDiv>
-              ))}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                      <strong>
+                        <bdi dir="ltr">{o.order_number}</bdi>
+                      </strong>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        <UrgencyBadge urgency={o.urgency} />
+                        <OrderStatusBadge status={o.status} />
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                      <span>{o.customers ? localizedName(o.customers) : '—'}</span>
+                      <strong className="tabular-nums">{formatMoney(o.total, curr, lang)}</strong>
+                    </div>
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 8,
+                      }}
+                    >
+                      <span className="caption">
+                        {formatDisplayDate(o.order_date, lang)}
+                        {o.expected_date ? ` · ${formatDisplayDate(o.expected_date, lang)}` : ''}
+                      </span>
+                      <div className="filter-row" onClick={(e) => e.stopPropagation()}>
+                        {editable && (
+                          <Link to={`/sales/edit/order/${o.id}`} className="btn btn-secondary btn-sm">
+                            <Edit3 size={14} />
+                          </Link>
+                        )}
+                        {canDelete && (
+                          <button
+                            type="button"
+                            className="btn-trash-subtle"
+                            aria-label={t.common.delete}
+                            onClick={() => {
+                              setDeleteError(null);
+                              setDeleteTarget({ kind: 'order', id: o.id, docNumber: o.order_number });
+                            }}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </MotionDiv>
+                );
+              })}
             </div>
 
             <div className="desktop-table-wrap">
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>{strings.sales.orderNumber}</th>
-                    <th>{strings.sales.customer}</th>
-                    <th>{strings.sales.orderDate}</th>
-                    <th>{strings.sales.expectedDate}</th>
-                    <th>{strings.common.status}</th>
-                    <th className="text-end">{strings.common.total}</th>
-                    {canDelete && <th className="text-end">{strings.common.actions}</th>}
+                    <th>{t.sales.orderNumber}</th>
+                    <th>{t.sales.customer}</th>
+                    <th>{t.sales.orderDate}</th>
+                    <th>{t.sales.expectedDate}</th>
+                    <th>{t.common.status}</th>
+                    <th className="text-end">{t.common.total}</th>
+                    {(canEdit || canDelete) && <th className="text-end">{t.common.actions}</th>}
                   </tr>
                 </thead>
                 <tbody>
-                  {orders.map((o) => (
-                    <tr
-                      key={o.id}
-                      className="is-clickable"
-                      onClick={() => navigate(`/sales/order/${o.id}`)}
-                    >
-                      <td style={{ fontWeight: 700 }}>{o.order_number}</td>
-                      <td>{o.customers?.name || '—'}</td>
-                      <td>{formatDisplayDate(o.order_date)}</td>
-                      <td>{formatDisplayDate(o.expected_date)}</td>
-                      <td>
-                        <OrderStatusBadge status={o.status} />
-                      </td>
-                      <td className="text-end tabular" style={{ fontWeight: 700 }}>
-                        {formatMoney(o.total, currency)}
-                      </td>
-                      {canDelete && (
-                        <td
-                          className="text-end"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                          }}
-                        >
-                          <button
-                            type="button"
-                            className="btn-trash-subtle"
-                            aria-label={`Delete ${o.order_number}`}
-                            onClick={() => {
-                              setDeleteError(null);
-                              setDeleteTarget({
-                                kind: 'order',
-                                id: o.id,
-                                docNumber: o.order_number,
-                                customerName: o.customers?.name || '—',
-                                total: o.total,
-                              });
-                            }}
-                          >
-                            <Trash2 size={14} />
-                          </button>
+                  {orders.map((o) => {
+                    const curr = normalizeCurrency(o.currency);
+                    const editable = canEdit && o.status === 'open';
+                    return (
+                      <tr
+                        key={o.id}
+                        className="is-clickable"
+                        onClick={() => navigate(`/sales/order/${o.id}`)}
+                      >
+                        <td style={{ fontWeight: 700 }}>
+                          <bdi dir="ltr">{o.order_number}</bdi>
                         </td>
-                      )}
-                    </tr>
-                  ))}
+                        <td>{o.customers ? localizedName(o.customers) : '—'}</td>
+                        <td>{formatDisplayDate(o.order_date, lang)}</td>
+                        <td>{formatDisplayDate(o.expected_date, lang)}</td>
+                        <td>
+                          <div style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap' }}>
+                            <OrderStatusBadge status={o.status} />
+                            <UrgencyBadge urgency={o.urgency} />
+                          </div>
+                        </td>
+                        <td className="text-end tabular-nums" style={{ fontWeight: 700 }}>
+                          {formatMoney(o.total, curr, lang)}
+                        </td>
+                        {(canEdit || canDelete) && (
+                          <td className="text-end" onClick={(e) => e.stopPropagation()}>
+                            <div style={{ display: 'inline-flex', gap: 6 }}>
+                              {editable && (
+                                <Link
+                                  to={`/sales/edit/order/${o.id}`}
+                                  className="btn btn-secondary btn-sm"
+                                  aria-label={t.common.edit}
+                                >
+                                  <Edit3 size={14} />
+                                </Link>
+                              )}
+                              {canDelete && (
+                                <button
+                                  type="button"
+                                  className="btn-trash-subtle"
+                                  aria-label={t.common.delete}
+                                  onClick={() => {
+                                    setDeleteError(null);
+                                    setDeleteTarget({
+                                      kind: 'order',
+                                      id: o.id,
+                                      docNumber: o.order_number,
+                                    });
+                                  }}
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -750,10 +954,12 @@ export function SalesPage() {
           <>
             <div className="mobile-cards-list">
               {salesRows.map((inv, idx) => {
+                const curr = normalizeCurrency(inv.currency);
                 const balance =
                   inv.status === 'void'
                     ? 0
                     : Math.max(0, Number(inv.total) - Number(inv.amount_paid));
+                const editable = canEdit && inv.status !== 'void';
                 return (
                   <MotionDiv
                     key={inv.id}
@@ -768,24 +974,27 @@ export function SalesPage() {
                           textDecoration: inv.status === 'void' ? 'line-through' : 'none',
                         }}
                       >
-                        {inv.invoice_number}
+                        <bdi dir="ltr">{inv.invoice_number}</bdi>
                       </strong>
-                      <StatusBadge
-                        status={inv.status}
-                        dueDate={inv.due_date}
-                        today={today}
-                        saleType={inv.sale_type}
-                      />
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        <UrgencyBadge urgency={inv.urgency} />
+                        <StatusBadge
+                          status={inv.status}
+                          dueDate={inv.due_date}
+                          today={today}
+                          saleType={inv.sale_type}
+                        />
+                      </div>
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                      <span>{inv.customers?.name || '—'}</span>
+                      <span>{inv.customers ? localizedName(inv.customers) : '—'}</span>
                       <strong
-                        className="tabular"
+                        className="tabular-nums"
                         style={{
                           textDecoration: inv.status === 'void' ? 'line-through' : 'none',
                         }}
                       >
-                        {formatMoney(inv.total, currency)}
+                        {formatMoney(inv.total, curr, lang)}
                       </strong>
                     </div>
                     <div
@@ -797,31 +1006,40 @@ export function SalesPage() {
                       }}
                     >
                       <div>
-                        <div className="caption">{formatDisplayDate(inv.invoice_date)}</div>
-                        <div className="caption tabular">
-                          {strings.sales.balance}: {formatMoney(balance, currency)}
+                        <div className="caption">{formatDisplayDate(inv.invoice_date, lang)}</div>
+                        <div className="caption tabular-nums">
+                          {t.sales.balance}: {formatMoney(balance, curr, lang)}
                         </div>
                       </div>
-                      {canDelete && (
-                        <button
-                          type="button"
-                          className="btn-trash-subtle"
-                          aria-label={`Delete ${inv.invoice_number}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setDeleteError(null);
-                            setDeleteTarget({
-                              kind: 'sale',
-                              id: inv.id,
-                              docNumber: inv.invoice_number,
-                              customerName: inv.customers?.name || '—',
-                              total: inv.total,
-                            });
-                          }}
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      )}
+                      <div className="filter-row" onClick={(e) => e.stopPropagation()}>
+                        {editable && (
+                          <Link
+                            to={`/sales/edit/invoice/${inv.id}`}
+                            className="btn btn-secondary btn-sm"
+                            aria-label={t.common.edit}
+                          >
+                            <Edit3 size={14} />
+                          </Link>
+                        )}
+                        {canDelete && (
+                          <button
+                            type="button"
+                            className="btn-trash-subtle"
+                            aria-label={t.common.delete}
+                            onClick={() => {
+                              setDeleteError(null);
+                              setDeleteTarget({
+                                kind: 'sale',
+                                id: inv.id,
+                                docNumber: inv.invoice_number,
+                                hasPayments: Number(inv.amount_paid) > 0,
+                              });
+                            }}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </MotionDiv>
                 );
@@ -832,21 +1050,23 @@ export function SalesPage() {
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>{strings.sales.invoiceNumber}</th>
-                    <th>{strings.sales.customer}</th>
-                    <th>{strings.sales.invoiceDate}</th>
-                    <th>{strings.common.status}</th>
-                    <th className="text-end">{strings.common.total}</th>
-                    <th className="text-end">{strings.sales.balance}</th>
-                    {canDelete && <th className="text-end">{strings.common.actions}</th>}
+                    <th>{t.sales.invoiceNumber}</th>
+                    <th>{t.sales.customer}</th>
+                    <th>{t.sales.invoiceDate}</th>
+                    <th>{t.common.status}</th>
+                    <th className="text-end">{t.common.total}</th>
+                    <th className="text-end">{t.sales.balance}</th>
+                    {(canEdit || canDelete) && <th className="text-end">{t.common.actions}</th>}
                   </tr>
                 </thead>
                 <tbody>
                   {salesRows.map((inv) => {
+                    const curr = normalizeCurrency(inv.currency);
                     const balance =
                       inv.status === 'void'
                         ? 0
                         : Math.max(0, Number(inv.total) - Number(inv.amount_paid));
+                    const editable = canEdit && inv.status !== 'void';
                     return (
                       <tr
                         key={inv.id}
@@ -859,52 +1079,62 @@ export function SalesPage() {
                             textDecoration: inv.status === 'void' ? 'line-through' : 'none',
                           }}
                         >
-                          {inv.invoice_number}
+                          <bdi dir="ltr">{inv.invoice_number}</bdi>
                         </td>
-                        <td>{inv.customers?.name || '—'}</td>
-                        <td>{formatDisplayDate(inv.invoice_date)}</td>
+                        <td>{inv.customers ? localizedName(inv.customers) : '—'}</td>
+                        <td>{formatDisplayDate(inv.invoice_date, lang)}</td>
                         <td>
-                          <StatusBadge
-                            status={inv.status}
-                            dueDate={inv.due_date}
-                            today={today}
-                            saleType={inv.sale_type}
-                          />
+                          <div style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap' }}>
+                            <StatusBadge
+                              status={inv.status}
+                              dueDate={inv.due_date}
+                              today={today}
+                              saleType={inv.sale_type}
+                            />
+                            <UrgencyBadge urgency={inv.urgency} />
+                          </div>
                         </td>
                         <td
-                          className="text-end tabular"
+                          className="text-end tabular-nums"
                           style={{
                             fontWeight: 700,
                             textDecoration: inv.status === 'void' ? 'line-through' : 'none',
                           }}
                         >
-                          {formatMoney(inv.total, currency)}
+                          {formatMoney(inv.total, curr, lang)}
                         </td>
-                        <td className="text-end tabular">{formatMoney(balance, currency)}</td>
-                        {canDelete && (
-                          <td
-                            className="text-end"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                            }}
-                          >
-                            <button
-                              type="button"
-                              className="btn-trash-subtle"
-                              aria-label={`Delete ${inv.invoice_number}`}
-                              onClick={() => {
-                                setDeleteError(null);
-                                setDeleteTarget({
-                                  kind: 'sale',
-                                  id: inv.id,
-                                  docNumber: inv.invoice_number,
-                                  customerName: inv.customers?.name || '—',
-                                  total: inv.total,
-                                });
-                              }}
-                            >
-                              <Trash2 size={14} />
-                            </button>
+                        <td className="text-end tabular-nums">{formatMoney(balance, curr, lang)}</td>
+                        {(canEdit || canDelete) && (
+                          <td className="text-end" onClick={(e) => e.stopPropagation()}>
+                            <div style={{ display: 'inline-flex', gap: 6 }}>
+                              {editable && (
+                                <Link
+                                  to={`/sales/edit/invoice/${inv.id}`}
+                                  className="btn btn-secondary btn-sm"
+                                  aria-label={t.common.edit}
+                                >
+                                  <Edit3 size={14} />
+                                </Link>
+                              )}
+                              {canDelete && (
+                                <button
+                                  type="button"
+                                  className="btn-trash-subtle"
+                                  aria-label={t.common.delete}
+                                  onClick={() => {
+                                    setDeleteError(null);
+                                    setDeleteTarget({
+                                      kind: 'sale',
+                                      id: inv.id,
+                                      docNumber: inv.invoice_number,
+                                      hasPayments: Number(inv.amount_paid) > 0,
+                                    });
+                                  }}
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              )}
+                            </div>
                           </td>
                         )}
                       </tr>
@@ -924,23 +1154,30 @@ export function SalesPage() {
               disabled={loadingMore}
               onClick={() => void fetchTabRows(currentLength, true)}
             >
-              {loadingMore ? strings.common.loading : strings.common.loadMore}
+              {loadingMore ? t.common.loading : t.common.loadMore}
             </button>
           </div>
         )}
       </MotionSection>
 
-      <DeleteSalesModal
-        target={deleteTarget}
-        currency={currency}
-        deleting={deleting}
-        error={deleteError}
-        showSqlHelper={deletePermMissing}
+      <DeleteRecordModal
+        open={Boolean(deleteTarget)}
         onClose={() => {
           setDeleteTarget(null);
           setDeleteError(null);
-          setDeletePermMissing(false);
         }}
+        title={
+          deleteTarget?.kind === 'quote'
+            ? t.sales.deleteQuoteConfirmTitle
+            : deleteTarget?.kind === 'order'
+              ? t.sales.deleteOrderConfirmTitle
+              : t.sales.deleteSaleConfirmTitle
+        }
+        body={t.sales.deleteConfirmBody}
+        recordLabel={deleteTarget?.docNumber || ''}
+        hasPaymentsWarning={Boolean(deleteTarget?.hasPayments)}
+        deleting={deleting}
+        errorMessage={deleteError}
         onConfirm={() => void handleDelete()}
       />
     </div>

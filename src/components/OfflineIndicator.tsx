@@ -1,9 +1,10 @@
-import React from 'react';
 import { WifiOff } from 'lucide-react';
+import { useLanguage } from '../contexts/LanguageContext';
 import { useOnlineStatus } from '../lib/useOnlineStatus';
 
 export function OfflineIndicator() {
   const isOnline = useOnlineStatus();
+  const { lang } = useLanguage();
 
   if (isOnline) return null;
 
@@ -11,18 +12,20 @@ export function OfflineIndicator() {
     <div
       role="status"
       aria-live="polite"
-      className="alert-banner alert-warning"
+      className="alert-banner alert-warning no-print"
       style={{
         position: 'fixed',
         bottom: 16,
-        left: 16,
+        insetInlineStart: 16,
         zIndex: 95,
         boxShadow: 'var(--shadow-float)',
         margin: 0,
       }}
     >
       <WifiOff size={16} style={{ flexShrink: 0 }} />
-      <span>Offline mode — cached view is active.</span>
+      <span>
+        {lang === 'ar' ? 'وضع عدم الاتصال — العرض المحفوظ نشط.' : 'Offline mode — cached view is active.'}
+      </span>
     </div>
   );
 }

@@ -26,6 +26,8 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
 
   render() {
     if (this.state.hasError) {
+      const isAr =
+        typeof document !== 'undefined' && document.documentElement.lang === 'ar';
       return (
         <div className="login-shell">
           <div className="glass-card login-card state-box">
@@ -33,14 +35,14 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
               <AlertTriangle size={24} />
             </div>
             <h1 className="page-title" style={{ fontSize: 22 }}>
-              Something went wrong
+              {isAr ? 'حدث خطأ ما' : 'Something went wrong'}
             </h1>
             <p className="caption" style={{ fontSize: 14 }}>
               {this.state.message}
             </p>
             <button type="button" className="btn btn-primary" onClick={this.handleReload}>
               <RotateCcw size={16} />
-              Return home
+              {isAr ? 'العودة للرئيسية' : 'Return home'}
             </button>
           </div>
         </div>

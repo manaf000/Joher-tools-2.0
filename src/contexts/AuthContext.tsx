@@ -2,7 +2,38 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import type { Session, User } from '@supabase/supabase-js';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { extractErrorMessage, getTodayInTimezone } from '../lib/format';
-import type { RoleRow, Settings, UserRole } from '../types/database';
+import type {
+  CurrencyCode,
+  CurrencyRate,
+  PageSettingsKey,
+  PageSettingsMap,
+  RoleRow,
+  Settings,
+  UserRole,
+} from '../types/database';
+
+const DEFAULT_PAGE_SETTINGS: PageSettingsMap = {
+  products: { show_cost: true, show_sizes: true, default_unit: 'pcs' },
+  customers: { show_credit_limit: true },
+  quotes: { default_vat_mode: 'none', valid_days: 14, show_urgency: true },
+  orders: { default_vat_mode: 'none', show_urgency: true },
+  invoices: {
+    default_vat_mode: 'none',
+    default_sale_type: 'credit',
+    show_urgency: true,
+    footer_en: '',
+    footer_ar: '',
+  },
+  payments: { default_method: 'bank_transfer' },
+  expenses: { default_period: 'month' },
+  reports: { default_period: 'today' },
+};
+
+const EMPTY_RATES: Record<CurrencyCode, number | null> = {
+  YER: 1,
+  USD: null,
+  SAR: null,
+};
 
 interface AuthContextValue {
   session: Session | null;
@@ -10,6 +41,8 @@ interface AuthContextValue {
   role: UserRole | null;
   roleRow: RoleRow | null;
   settings: Settings | null;
+  currencyRates: Record<CurrencyCode, number | null>;
+  pageSettings: PageSettingsMap;
   currency: string;
   timezone: string;
   today: string;
@@ -20,6 +53,8 @@ interface AuthContextValue {
   clearPasswordRecovery: () => void;
   retryContext: () => Promise<void>;
   refreshSettings: () => Promise<void>;
+  refreshCurrencyRates: () => Promise<void>;
+  refreshPageSettings: () => Promise<void>;
   signOut: () => Promise<void>;
 }
 
@@ -27,12 +62,49 @@ const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
 const VALID_ROLES: UserRole[] = ['owner', 'manager', 'accountant', 'staff'];
 
+function parseRates(rows: CurrencyRate[] | null | undefined): Record<CurrencyCode, number | null> {
+  const next: Record<CurrencyCode, number | null> = { ...EMPTY_RATES };
+  for (const r of rows || []) {
+    const code = (r.code || '').toUpperCase();
+    if (code === 'USD' || code === 'SAR') {
+      next[code] = r.rate !== null && r.rate !== undefined ? Number(r.rate) : null;
+    } else if (code === 'YER') {
+      next.YER = 1;
+    }
+  }
+  return next;
+}
+
+function parsePageSettings(
+  rows: { page: string; settings: Record<string, unknown> | null }[] | null | undefined
+): PageSettingsMap {
+  const next: PageSettingsMap = {
+    products: { ...DEFAULT_PAGE_SETTINGS.products },
+    customers: { ...DEFAULT_PAGE_SETTINGS.customers },
+    quotes: { ...DEFAULT_PAGE_SETTINGS.quotes },
+    orders: { ...DEFAULT_PAGE_SETTINGS.orders },
+    invoices: { ...DEFAULT_PAGE_SETTINGS.invoices },
+    payments: { ...DEFAULT_PAGE_SETTINGS.payments },
+    expenses: { ...DEFAULT_PAGE_SETTINGS.expenses },
+    reports: { ...DEFAULT_PAGE_SETTINGS.reports },
+  };
+  for (const row of rows || []) {
+    const key = row.page as PageSettingsKey;
+    if (key in next && row.settings && typeof row.settings === 'object') {
+      next[key] = { ...(next[key] as Record<string, unknown>), ...row.settings } as never;
+    }
+  }
+  return next;
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState<boolean>(isSupabaseConfigured);
   const [role, setRole] = useState<UserRole | null>(null);
   const [roleRow, setRoleRow] = useState<RoleRow | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [currencyRates, setCurrencyRates] = useState<Record<CurrencyCode, number | null>>(EMPTY_RATES);
+  const [pageSettings, setPageSettings] = useState<PageSettingsMap>(DEFAULT_PAGE_SETTINGS);
   const [contextLoading, setContextLoading] = useState<boolean>(false);
   const [contextError, setContextError] = useState<string | null>(null);
   const [passwordRecovery, setPasswordRecovery] = useState<boolean>(() => {
@@ -50,6 +122,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setRole(null);
       setRoleRow(null);
       setSettings(null);
+      setCurrencyRates(EMPTY_RATES);
+      setPageSettings(DEFAULT_PAGE_SETTINGS);
       setContextError(null);
       setContextLoading(false);
       return;
@@ -59,7 +133,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setContextError(null);
 
     try {
-      const [roleRpcRes, ownRoleRes, settingsRes] = await Promise.all([
+      const [roleRpcRes, ownRoleRes, settingsRes, ratesRes, pageRes] = await Promise.all([
         supabase.rpc('my_role'),
         supabase
           .from('user_roles')
@@ -67,6 +141,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           .eq('user_id', activeSession.user.id)
           .maybeSingle(),
         supabase.from('settings').select('*').eq('id', 1).maybeSingle(),
+        supabase.from('currency_rates').select('code, rate, updated_at'),
+        supabase.from('page_settings').select('page, settings'),
       ]);
 
       if (seq !== loadSeqRef.current) return;
@@ -86,6 +162,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         throw settingsRes.error;
       }
       setSettings((settingsRes.data as Settings | null) ?? null);
+
+      if (!ratesRes.error) {
+        setCurrencyRates(parseRates(ratesRes.data as CurrencyRate[]));
+      }
+      if (!pageRes.error) {
+        setPageSettings(
+          parsePageSettings(
+            pageRes.data as { page: string; settings: Record<string, unknown> | null }[]
+          )
+        );
+      }
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
       setContextError(extractErrorMessage(err));
@@ -151,6 +238,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, [session]);
 
+  const refreshCurrencyRates = useCallback(async () => {
+    if (!supabase || !session) return;
+    const { data, error } = await supabase
+      .from('currency_rates')
+      .select('code, rate, updated_at');
+    if (!error && data) {
+      setCurrencyRates(parseRates(data as CurrencyRate[]));
+    }
+  }, [session]);
+
+  const refreshPageSettings = useCallback(async () => {
+    if (!supabase || !session) return;
+    const { data, error } = await supabase.from('page_settings').select('page, settings');
+    if (!error && data) {
+      setPageSettings(
+        parsePageSettings(
+          data as { page: string; settings: Record<string, unknown> | null }[]
+        )
+      );
+    }
+  }, [session]);
+
   const clearPasswordRecovery = useCallback(() => {
     setPasswordRecovery(false);
   }, []);
@@ -163,11 +272,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setRole(null);
     setRoleRow(null);
     setSettings(null);
+    setCurrencyRates(EMPTY_RATES);
+    setPageSettings(DEFAULT_PAGE_SETTINGS);
   }, []);
 
   const rawCurrency = settings?.currency?.trim().toUpperCase();
   const currency = !rawCurrency || rawCurrency === 'AED' ? 'YER' : rawCurrency;
-  const timezone = settings?.timezone || 'Asia/Dubai';
+  const timezone = settings?.timezone || 'Asia/Aden';
   const today = useMemo(() => getTodayInTimezone(timezone), [timezone]);
 
   const value: AuthContextValue = {
@@ -176,6 +287,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     role,
     roleRow,
     settings,
+    currencyRates,
+    pageSettings,
     currency,
     timezone,
     today,
@@ -186,6 +299,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     clearPasswordRecovery,
     retryContext,
     refreshSettings,
+    refreshCurrencyRates,
+    refreshPageSettings,
     signOut,
   };
 

@@ -1,5 +1,11 @@
-import { strings } from '../constants/strings.en';
-import type { InvoiceStatus, OrderStatus, QuoteStatus, SaleType } from '../types/database';
+import { useLanguage } from '../contexts/LanguageContext';
+import type {
+  InvoiceStatus,
+  OrderStatus,
+  QuoteStatus,
+  SaleType,
+  UrgencyLevel,
+} from '../types/database';
 
 export function isInvoiceOverdue(status: InvoiceStatus, dueDate: string, todayYmd: string): boolean {
   return (status === 'unpaid' || status === 'partial') && Boolean(dueDate) && dueDate < todayYmd;
@@ -9,10 +15,29 @@ export function isQuoteExpired(status: QuoteStatus, validUntil: string, todayYmd
   return status === 'open' && Boolean(validUntil) && validUntil < todayYmd;
 }
 
+export function UrgencyBadge({ urgency }: { urgency?: UrgencyLevel | null }) {
+  const { t } = useLanguage();
+  if (!urgency || urgency === 'normal') return null;
+
+  const isVeryUrgent = urgency === 'very_urgent';
+  return (
+    <span
+      className="status-badge"
+      style={{
+        background: isVeryUrgent ? 'var(--red-pastel)' : 'var(--amber-pastel)',
+        color: isVeryUrgent ? 'var(--red-text)' : 'var(--amber-text)',
+      }}
+    >
+      {isVeryUrgent ? t.urgency.very_urgent : t.urgency.urgent}
+    </span>
+  );
+}
+
 export function SaleTypeBadge({ saleType }: { saleType: SaleType }) {
+  const { t } = useLanguage();
   return (
     <span className={`status-badge ${saleType === 'direct' ? 'status-direct' : 'status-credit'}`}>
-      {saleType === 'direct' ? strings.sales.statusDirect : strings.sales.statusCredit}
+      {saleType === 'direct' ? t.sales.statusDirect : t.sales.statusCredit}
     </span>
   );
 }
@@ -26,16 +51,17 @@ export function QuoteStatusBadge({
   validUntil?: string;
   today?: string;
 }) {
+  const { t } = useLanguage();
   const expired = validUntil && today ? isQuoteExpired(status, validUntil, today) : false;
 
   const label =
     status === 'accepted'
-      ? strings.sales.statusAccepted
+      ? t.sales.statusAccepted
       : status === 'rejected'
-        ? strings.sales.statusRejected
+        ? t.sales.statusRejected
         : status === 'converted'
-          ? strings.sales.statusConverted
-          : strings.sales.statusOpen;
+          ? t.sales.statusConverted
+          : t.sales.statusOpen;
 
   const cls =
     status === 'accepted'
@@ -49,18 +75,19 @@ export function QuoteStatusBadge({
   return (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
       <span className={`status-badge ${cls}`}>{label}</span>
-      {expired && <span className="status-badge status-overdue">{strings.sales.statusExpired}</span>}
+      {expired && <span className="status-badge status-overdue">{t.sales.statusExpired}</span>}
     </span>
   );
 }
 
 export function OrderStatusBadge({ status }: { status: OrderStatus }) {
+  const { t } = useLanguage();
   const label =
     status === 'invoiced'
-      ? strings.sales.statusInvoiced
+      ? t.sales.statusInvoiced
       : status === 'cancelled'
-        ? strings.sales.statusCancelled
-        : strings.sales.statusOpen;
+        ? t.sales.statusCancelled
+        : t.sales.statusOpen;
   const cls =
     status === 'invoiced'
       ? 'status-invoiced'
@@ -81,16 +108,17 @@ export function StatusBadge({
   today?: string;
   saleType?: SaleType;
 }) {
+  const { t } = useLanguage();
   const overdue = dueDate && today ? isInvoiceOverdue(status, dueDate, today) : false;
 
   const statusLabel =
     status === 'paid'
-      ? strings.sales.statusPaid
+      ? t.sales.statusPaid
       : status === 'partial'
-        ? strings.sales.statusPartial
+        ? t.sales.statusPartial
         : status === 'void'
-          ? strings.sales.statusVoid
-          : strings.sales.statusUnpaid;
+          ? t.sales.statusVoid
+          : t.sales.statusUnpaid;
 
   const statusClass =
     status === 'paid'
@@ -105,7 +133,7 @@ export function StatusBadge({
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
       {saleType && <SaleTypeBadge saleType={saleType} />}
       <span className={`status-badge ${statusClass}`}>{statusLabel}</span>
-      {overdue && <span className="status-badge status-overdue">{strings.sales.statusOverdue}</span>}
+      {overdue && <span className="status-badge status-overdue">{t.sales.statusOverdue}</span>}
     </span>
   );
 }

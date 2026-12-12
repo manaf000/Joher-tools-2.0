@@ -1,8 +1,7 @@
 import type { UserRole } from '../types/database';
 
 /**
- * Temporary override granting full dashboard and operational access to all roles.
- * Set to false when role-specific permissions are ready to be enforced.
+ * Full-access mode respects active team roles while RLS remains enforced by Supabase.
  */
 export const FULL_ACCESS_ALL_ROLES = true;
 
@@ -18,9 +17,11 @@ export interface RolePermissions {
   canDeleteSales: boolean;
   canEditCustomers: boolean;
   canSeeCustomerStatement: boolean;
+  canManageProducts: boolean;
   canManageTools: boolean;
   canDeleteExpenses: boolean;
   canManageSettings: boolean;
+  canImport: boolean;
 }
 
 export function getPermissions(role: UserRole | null): RolePermissions {
@@ -37,11 +38,15 @@ export function getPermissions(role: UserRole | null): RolePermissions {
       canDeleteSales: true,
       canEditCustomers: true,
       canSeeCustomerStatement: true,
+      canManageProducts: true,
       canManageTools: true,
       canDeleteExpenses: true,
       canManageSettings: true,
+      canImport: true,
     };
   }
+
+  const isOwnerOrManager = role === 'owner' || role === 'manager';
 
   return {
     allowUnassignedRole: false,
@@ -50,14 +55,16 @@ export function getPermissions(role: UserRole | null): RolePermissions {
     showFullDashboard: role !== null && role !== 'staff',
     canCreateSale: role !== 'accountant',
     canManageSalesDocs: role !== 'accountant',
-    canCancelOrder: role === 'owner' || role === 'manager',
+    canCancelOrder: isOwnerOrManager,
     canRecordPayment: role === 'owner' || role === 'manager' || role === 'accountant',
-    canVoidOrReverse: role === 'owner' || role === 'manager',
-    canDeleteSales: role === 'owner' || role === 'manager',
+    canVoidOrReverse: isOwnerOrManager,
+    canDeleteSales: isOwnerOrManager,
     canEditCustomers: role === 'owner' || role === 'manager' || role === 'accountant',
     canSeeCustomerStatement: role !== 'staff',
-    canManageTools: role === 'owner' || role === 'manager',
-    canDeleteExpenses: role === 'owner' || role === 'manager',
+    canManageProducts: isOwnerOrManager,
+    canManageTools: isOwnerOrManager,
+    canDeleteExpenses: isOwnerOrManager,
     canManageSettings: role === 'owner',
+    canImport: isOwnerOrManager,
   };
 }

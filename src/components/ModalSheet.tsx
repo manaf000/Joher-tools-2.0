@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useRef } from 'react';
 import { X } from 'lucide-react';
-import { strings } from '../constants/strings.en';
+import { useLanguage } from '../contexts/LanguageContext';
 
 interface ModalSheetProps {
   open: boolean;
@@ -11,6 +11,7 @@ interface ModalSheetProps {
 }
 
 export function ModalSheet({ open, title, onClose, wide = false, children }: ModalSheetProps) {
+  const { t } = useLanguage();
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -98,7 +99,7 @@ export function ModalSheet({ open, title, onClose, wide = false, children }: Mod
             type="button"
             className="icon-circle-btn icon-circle-btn-sm"
             onClick={onClose}
-            aria-label={strings.common.close}
+            aria-label={t.common.close}
           >
             <X size={18} />
           </button>

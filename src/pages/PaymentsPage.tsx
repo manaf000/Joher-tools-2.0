@@ -1,15 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { CheckCircle2, Clock, CreditCard, Search } from 'lucide-react';
+import { CheckCircle2, Clock, CreditCard, Download, Search } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { useLanguage } from '../contexts/LanguageContext';
 import { useToast } from '../contexts/ToastContext';
 import { requireSupabase } from '../lib/supabase';
+import { CURRENCIES, normalizeCurrency, sumByCurrency } from '../lib/currency';
 import { extractErrorMessage, formatDisplayDate, formatMoney } from '../lib/format';
-import { strings } from '../constants/strings.en';
+import { exportToXlsx } from '../lib/excel';
 import { StatusBadge } from '../components/StatusBadge';
 import { MotionDiv, MotionSection } from '../components/MotionCard';
 import { SlidingSegmented } from '../components/SlidingSegmented';
+import { PageSettingsButton } from '../components/PageSettingsDrawer';
 import type {
+  CurrencyCode,
   Customer,
   CustomerPaymentAllocationResult,
   Invoice,
@@ -24,10 +28,13 @@ interface InvoiceItemSummary {
 }
 
 export function PaymentsPage() {
-  const { currency, today } = useAuth();
+  const { today, pageSettings } = useAuth();
+  const { t, lang, localizedName } = useLanguage();
   const { showToast } = useToast();
   const [searchParams] = useSearchParams();
   const preselectedCustId = searchParams.get('customerId') || '';
+
+  const defaultMethod: PaymentMethod = pageSettings.payments?.default_method || 'bank_transfer';
 
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [openInvoices, setOpenInvoices] = useState<Invoice[]>([]);
@@ -42,8 +49,9 @@ export function PaymentsPage() {
   const [dueSearch, setDueSearch] = useState('');
 
   const [selectedCustomerId, setSelectedCustomerId] = useState(preselectedCustId);
+  const [selectedCurrency, setSelectedCurrency] = useState<CurrencyCode>('YER');
   const [amount, setAmount] = useState('');
-  const [method, setMethod] = useState<PaymentMethod>('bank_transfer');
+  const [method, setMethod] = useState<PaymentMethod>(defaultMethod);
   const [paidOn, setPaidOn] = useState(today);
   const [reference, setReference] = useState('');
   const [notes, setNotes] = useState('');
@@ -52,7 +60,14 @@ export function PaymentsPage() {
   const submitLockRef = useRef(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [allocResult, setAllocResult] = useState<CustomerPaymentAllocationResult | null>(null);
+  const [allocCurrency, setAllocCurrency] = useState<CurrencyCode>('YER');
   const formCardRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (pageSettings.payments?.default_method) {
+      setMethod(pageSettings.payments.default_method);
+    }
+  }, [pageSettings.payments?.default_method]);
 
   const loadData = useCallback(async () => {
     const seq = ++seqRef.current;
@@ -65,14 +80,14 @@ export function PaymentsPage() {
         sb
           .from('invoices')
           .select(
-            'id, invoice_number, customer_id, invoice_date, due_date, sale_type, total, amount_paid, status, customers(name)'
+            'id, invoice_number, customer_id, invoice_date, due_date, sale_type, currency, total, amount_paid, status, customers(name, name_ar)'
           )
           .in('status', ['unpaid', 'partial'])
           .order('due_date', { ascending: true })
           .order('invoice_date', { ascending: true }),
         sb
           .from('payments')
-          .select('*, invoices(invoice_number), customers(name)')
+          .select('*, invoices(invoice_number), customers(name, name_ar)')
           .order('paid_on', { ascending: false })
           .order('created_at', { ascending: false })
           .limit(50),
@@ -123,20 +138,22 @@ export function PaymentsPage() {
     }
   }, [preselectedCustId]);
 
-  const balanceByCustomer = useMemo(() => {
+  const balanceByCustomerInCurr = useMemo(() => {
     const map: Record<string, number> = {};
     for (const inv of openInvoices) {
+      if (normalizeCurrency(inv.currency) !== selectedCurrency) continue;
       const due = Math.max(0, Number(inv.total) - Number(inv.amount_paid));
       map[inv.customer_id] = (map[inv.customer_id] || 0) + due;
     }
     return map;
-  }, [openInvoices]);
+  }, [openInvoices, selectedCurrency]);
 
-  const totalDueAll = useMemo(
+  const totalDueByCurrency = useMemo(
     () =>
-      openInvoices.reduce(
-        (sum, inv) => sum + Math.max(0, Number(inv.total) - Number(inv.amount_paid)),
-        0
+      sumByCurrency(
+        openInvoices,
+        (inv) => inv.currency,
+        (inv) => Math.max(0, Number(inv.total) - Number(inv.amount_paid))
       ),
     [openInvoices]
   );
@@ -150,7 +167,7 @@ export function PaymentsPage() {
         return false;
       }
       if (q) {
-        const custName = (inv.customers?.name || '').toLowerCase();
+        const custName = `${inv.customers?.name || ''} ${inv.customers?.name_ar || ''}`.toLowerCase();
         const invNum = (inv.invoice_number || '').toLowerCase();
         const itemsText = (itemsByInvoice[inv.id] || [])
           .map((it) => it.description.toLowerCase())
@@ -164,21 +181,26 @@ export function PaymentsPage() {
   }, [openInvoices, dueFilter, dueSearch, today, itemsByInvoice]);
 
   const customerOpenInvoices = useMemo(
-    () => openInvoices.filter((i) => i.customer_id === selectedCustomerId),
-    [openInvoices, selectedCustomerId]
+    () =>
+      openInvoices.filter(
+        (i) => i.customer_id === selectedCustomerId && normalizeCurrency(i.currency) === selectedCurrency
+      ),
+    [openInvoices, selectedCustomerId, selectedCurrency]
   );
 
-  const selectedBalance = selectedCustomerId ? balanceByCustomer[selectedCustomerId] || 0 : 0;
+  const selectedBalance = selectedCustomerId
+    ? balanceByCustomerInCurr[selectedCustomerId] || 0
+    : 0;
 
   useEffect(() => {
     if (selectedCustomerId) {
-      const bal = balanceByCustomer[selectedCustomerId] || 0;
+      const bal = balanceByCustomerInCurr[selectedCustomerId] || 0;
       setAmount(bal > 0 ? bal.toFixed(2) : '');
     } else {
       setAmount('');
     }
     setSubmitError(null);
-  }, [selectedCustomerId, balanceByCustomer]);
+  }, [selectedCustomerId, selectedCurrency, balanceByCustomerInCurr]);
 
   const previewAllocations = useMemo(() => {
     let remaining = Number(amount || 0);
@@ -195,14 +217,14 @@ export function PaymentsPage() {
     return list;
   }, [amount, customerOpenInvoices]);
 
-  const handleSelectDueCustomer = (customerId: string, invoiceBalance?: number) => {
+  const handleSelectDueInvoice = (inv: Invoice, due: number) => {
     setAllocResult(null);
-    setSelectedCustomerId(customerId);
-    if (invoiceBalance && invoiceBalance > 0) {
-      window.setTimeout(() => {
-        setAmount(invoiceBalance.toFixed(2));
-      }, 0);
-    }
+    const curr = normalizeCurrency(inv.currency);
+    setSelectedCurrency(curr);
+    setSelectedCustomerId(inv.customer_id);
+    window.setTimeout(() => {
+      setAmount(due > 0 ? due.toFixed(2) : '');
+    }, 0);
     formCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
@@ -213,12 +235,12 @@ export function PaymentsPage() {
     setAllocResult(null);
 
     if (!selectedCustomerId) {
-      setSubmitError('Please select a customer.');
+      setSubmitError(t.sales.errSelectCustomer);
       return;
     }
     const amt = Number(amount);
     if (!Number.isFinite(amt) || amt <= 0) {
-      setSubmitError('Amount must be greater than 0.');
+      setSubmitError(`${t.payments.amount} > 0`);
       return;
     }
 
@@ -233,11 +255,13 @@ export function PaymentsPage() {
         p_paid_on: paidOn || today,
         p_reference: reference.trim() || null,
         p_notes: notes.trim() || null,
+        p_currency: selectedCurrency,
       });
       if (err) throw err;
       const res = data as CustomerPaymentAllocationResult;
+      setAllocCurrency(selectedCurrency);
       setAllocResult(res);
-      showToast('Customer payment recorded', 'success');
+      showToast(t.common.saved, 'success');
       setReference('');
       setNotes('');
       await loadData();
@@ -249,21 +273,74 @@ export function PaymentsPage() {
     }
   };
 
+  const handleExportPayments = async () => {
+    if (recentPayments.length === 0) {
+      showToast(t.common.noDataToExport, 'info');
+      return;
+    }
+    await exportToXlsx(
+      'joher-payments',
+      t.payments.title,
+      [
+        { header: 'Paid On', key: 'paid_on', width: 14, getValue: (r) => r.paid_on },
+        { header: 'Invoice #', key: 'invoice', width: 18, getValue: (r) => r.invoice },
+        { header: 'Customer', key: 'customer', width: 24, getValue: (r) => r.customer },
+        { header: 'Currency', key: 'currency', width: 10, getValue: (r) => r.currency },
+        { header: 'Amount', key: 'amount', width: 14, getValue: (r) => r.amount },
+        { header: 'Method', key: 'method', width: 16, getValue: (r) => r.method },
+        { header: 'Reference', key: 'reference', width: 18, getValue: (r) => r.reference },
+        { header: 'Status', key: 'status', width: 14, getValue: (r) => r.status },
+      ],
+      recentPayments.map((p) => ({
+        paid_on: p.paid_on,
+        invoice: p.invoices?.invoice_number || '',
+        customer: p.customers ? localizedName(p.customers) : '',
+        currency: normalizeCurrency(p.currency),
+        amount: p.amount,
+        method: t.paymentMethods[p.method] || p.method,
+        reference: p.reference || '',
+        status: p.reversed_at ? t.sales.reversedLabel : t.sales.statusPaid,
+      }))
+    );
+    showToast(t.common.exportedToast, 'success');
+  };
+
+  const activeTotalDueCurrencies = CURRENCIES.filter((c) => (totalDueByCurrency[c] || 0) > 0);
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
       <div className="page-header">
-        <h1 className="page-title">{strings.payments.title}</h1>
-        <MotionDiv className="glass-card" style={{ paddingBlock: 10, paddingInline: 18 }} delay={0}>
-          <span className="caption">{strings.payments.totalPaymentDue}: </span>
-          <strong className="tabular">{loading ? '—' : formatMoney(totalDueAll, currency)}</strong>
-        </MotionDiv>
+        <h1 className="page-title">{t.payments.title}</h1>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <PageSettingsButton page="payments" />
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => void handleExportPayments()}
+          >
+            <Download size={15} />
+            {t.common.exportExcel}
+          </button>
+          <MotionDiv className="glass-card" style={{ paddingBlock: 10, paddingInline: 18 }} delay={0}>
+            <span className="caption">{t.payments.totalPaymentDue}: </span>
+            <strong className="tabular">
+              {loading
+                ? '—'
+                : activeTotalDueCurrencies.length === 0
+                  ? formatMoney(0, 'YER', lang)
+                  : activeTotalDueCurrencies
+                      .map((c) => formatMoney(totalDueByCurrency[c] || 0, c, lang))
+                      .join(' · ')}
+            </strong>
+          </MotionDiv>
+        </div>
       </div>
 
       {error && (
         <div className="alert-banner alert-error" style={{ justifyContent: 'space-between' }}>
           <span>{error}</span>
           <button type="button" className="btn btn-secondary btn-sm" onClick={() => void loadData()}>
-            {strings.common.retry}
+            {t.common.retry}
           </button>
         </div>
       )}
@@ -271,7 +348,7 @@ export function PaymentsPage() {
       <div className="form-grid form-grid-2">
         <MotionSection className="glass-card" ref={formCardRef} delay={0.04}>
           <h2 className="card-title" style={{ marginBlockEnd: 14 }}>
-            {strings.payments.collectTitle}
+            {t.payments.collectTitle}
           </h2>
 
           <form onSubmit={handleSubmit} className="form-grid">
@@ -286,22 +363,50 @@ export function PaymentsPage() {
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <CheckCircle2 size={18} />
                   <strong>
-                    {strings.payments.allocationResultTitle}:{' '}
-                    <span className="tabular">{formatMoney(allocResult.allocated, currency)}</span>{' '}
-                    ({allocResult.invoices_paid} invoices)
+                    {t.payments.allocationResultTitle}:{' '}
+                    <span className="tabular">
+                      {formatMoney(allocResult.allocated, allocCurrency, lang)}
+                    </span>{' '}
+                    ({allocResult.invoices_paid} {t.payments.invoicesPaidCount})
                   </strong>
                 </div>
                 {(allocResult.allocations || []).map((a) => (
                   <div key={a.invoice_number} className="tabular" style={{ fontSize: 13 }}>
-                    {a.invoice_number}: {formatMoney(a.amount, currency)}
+                    <bdi dir="ltr">{a.invoice_number}</bdi>:{' '}
+                    {formatMoney(a.amount, allocCurrency, lang)}
                   </div>
                 ))}
               </div>
             )}
 
             <div className="field">
+              <span className="field-label">{t.common.currency}</span>
+              <SlidingSegmented
+                activeKey={selectedCurrency}
+                role="group"
+                aria-label={t.common.currency}
+                style={{ width: '100%' }}
+              >
+                {CURRENCIES.map((code) => (
+                  <button
+                    key={code}
+                    type="button"
+                    className={`segmented-btn ${selectedCurrency === code ? 'is-active' : ''}`}
+                    style={{ flex: 1 }}
+                    onClick={() => {
+                      setAllocResult(null);
+                      setSelectedCurrency(code);
+                    }}
+                  >
+                    {t.currencies[code]}
+                  </button>
+                ))}
+              </SlidingSegmented>
+            </div>
+
+            <div className="field">
               <label className="field-label" htmlFor="cp-customer">
-                {strings.payments.selectCustomer} *
+                {t.payments.selectCustomer} *
               </label>
               <select
                 id="cp-customer"
@@ -314,12 +419,14 @@ export function PaymentsPage() {
                 disabled={loading}
                 required
               >
-                <option value="">{loading ? strings.common.loading : 'Select customer...'}</option>
+                <option value="">
+                  {loading ? t.common.loading : t.sales.selectCustomer}
+                </option>
                 {customers.map((c) => {
-                  const bal = balanceByCustomer[c.id] || 0;
+                  const bal = balanceByCustomerInCurr[c.id] || 0;
                   return (
                     <option key={c.id} value={c.id}>
-                      {c.name} ({formatMoney(bal, currency)})
+                      {localizedName(c)} ({formatMoney(bal, selectedCurrency, lang)})
                     </option>
                   );
                 })}
@@ -328,20 +435,23 @@ export function PaymentsPage() {
 
             {selectedCustomerId && (
               <div className="nested-tile" style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span className="caption">{strings.customers.outstandingBalance}</span>
-                <strong className="tabular">{formatMoney(selectedBalance, currency)}</strong>
+                <span className="caption">
+                  {t.customers.outstandingBalance} ({selectedCurrency})
+                </span>
+                <strong className="tabular">{formatMoney(selectedBalance, selectedCurrency, lang)}</strong>
               </div>
             )}
 
             <div className="form-grid form-grid-2">
               <div className="field">
                 <label className="field-label" htmlFor="cp-amount">
-                  {strings.payments.amount} *
+                  {t.payments.amount} ({selectedCurrency}) *
                 </label>
                 <input
                   id="cp-amount"
                   type="text"
                   inputMode="decimal"
+                  dir="ltr"
                   className="input tabular"
                   value={amount}
                   onChange={(e) => setAmount(e.target.value)}
@@ -351,7 +461,7 @@ export function PaymentsPage() {
 
               <div className="field">
                 <label className="field-label" htmlFor="cp-method">
-                  {strings.payments.method}
+                  {t.payments.method}
                 </label>
                 <select
                   id="cp-method"
@@ -359,17 +469,17 @@ export function PaymentsPage() {
                   value={method}
                   onChange={(e) => setMethod(e.target.value as PaymentMethod)}
                 >
-                  <option value="bank_transfer">{strings.paymentMethods.bank_transfer}</option>
-                  <option value="cash">{strings.paymentMethods.cash}</option>
-                  <option value="cheque">{strings.paymentMethods.cheque}</option>
-                  <option value="card">{strings.paymentMethods.card}</option>
-                  <option value="other">{strings.paymentMethods.other}</option>
+                  <option value="cash">{t.paymentMethods.cash}</option>
+                  <option value="bank_transfer">{t.paymentMethods.bank_transfer}</option>
+                  <option value="cheque">{t.paymentMethods.cheque}</option>
+                  <option value="card">{t.paymentMethods.card}</option>
+                  <option value="other">{t.paymentMethods.other}</option>
                 </select>
               </div>
 
               <div className="field">
                 <label className="field-label" htmlFor="cp-date">
-                  {strings.payments.paidOn}
+                  {t.payments.paidOn}
                 </label>
                 <input
                   id="cp-date"
@@ -383,11 +493,12 @@ export function PaymentsPage() {
 
               <div className="field">
                 <label className="field-label" htmlFor="cp-ref">
-                  {strings.payments.reference}
+                  {t.payments.reference}
                 </label>
                 <input
                   id="cp-ref"
                   type="text"
+                  dir="ltr"
                   className="input"
                   value={reference}
                   onChange={(e) => setReference(e.target.value)}
@@ -397,7 +508,7 @@ export function PaymentsPage() {
 
             <div className="field">
               <label className="field-label" htmlFor="cp-notes">
-                {strings.payments.notes}
+                {t.payments.notes}
               </label>
               <input
                 id="cp-notes"
@@ -411,15 +522,17 @@ export function PaymentsPage() {
             {previewAllocations.length > 0 && (
               <div className="nested-tile" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <span className="caption" style={{ fontWeight: 700 }}>
-                  {strings.payments.previewNotice}
+                  {t.payments.previewNotice}
                 </span>
                 {previewAllocations.map((a) => (
                   <div
                     key={a.invoice_number}
                     style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}
                   >
-                    <span>{a.invoice_number}</span>
-                    <strong className="tabular">{formatMoney(a.amount, currency)}</strong>
+                    <span>
+                      <bdi dir="ltr">{a.invoice_number}</bdi>
+                    </span>
+                    <strong className="tabular">{formatMoney(a.amount, selectedCurrency, lang)}</strong>
                   </div>
                 ))}
               </div>
@@ -427,12 +540,16 @@ export function PaymentsPage() {
 
             <button type="submit" className="btn btn-primary" disabled={submitting}>
               <CreditCard size={16} />
-              {submitting ? strings.common.saving : strings.payments.submitPayment}
+              {submitting ? t.common.saving : t.payments.submitPayment}
             </button>
           </form>
         </MotionSection>
 
-        <MotionSection className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }} delay={0.1}>
+        <MotionSection
+          className="glass-card"
+          style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
+          delay={0.1}
+        >
           <div
             style={{
               display: 'flex',
@@ -442,7 +559,7 @@ export function PaymentsPage() {
               gap: 10,
             }}
           >
-            <SlidingSegmented activeKey={rightTab} role="tablist" aria-label="Payments view">
+            <SlidingSegmented activeKey={rightTab} role="tablist" aria-label={t.payments.title}>
               <button
                 type="button"
                 role="tab"
@@ -450,7 +567,7 @@ export function PaymentsPage() {
                 className={`segmented-btn ${rightTab === 'due' ? 'is-active' : ''}`}
                 onClick={() => setRightTab('due')}
               >
-                {strings.payments.dueTab} ({openInvoices.length})
+                {t.payments.dueTab} ({openInvoices.length})
               </button>
               <button
                 type="button"
@@ -459,7 +576,7 @@ export function PaymentsPage() {
                 className={`segmented-btn ${rightTab === 'recent' ? 'is-active' : ''}`}
                 onClick={() => setRightTab('recent')}
               >
-                {strings.payments.recentPaymentsTitle}
+                {t.payments.recentPaymentsTitle}
               </button>
             </SlidingSegmented>
           </div>
@@ -467,7 +584,7 @@ export function PaymentsPage() {
           {rightTab === 'due' ? (
             <>
               <p className="caption" style={{ margin: 0 }}>
-                {strings.payments.dueSubtitle}
+                {t.payments.dueSubtitle}
               </p>
 
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
@@ -476,26 +593,26 @@ export function PaymentsPage() {
                   <input
                     type="search"
                     className="input"
-                    placeholder={strings.payments.dueSearchPlaceholder}
+                    placeholder={t.payments.dueSearchPlaceholder}
                     value={dueSearch}
                     onChange={(e) => setDueSearch(e.target.value)}
-                    aria-label={strings.payments.dueSearchPlaceholder}
+                    aria-label={t.payments.dueSearchPlaceholder}
                   />
                 </div>
-                <div className="chip-row" role="group" aria-label="Payment due filter">
+                <div className="chip-row" role="group" aria-label={t.payments.dueTab}>
                   <button
                     type="button"
                     className={`chip ${dueFilter === 'all' ? 'is-active' : ''}`}
                     onClick={() => setDueFilter('all')}
                   >
-                    {strings.payments.filterAllDue}
+                    {t.payments.filterAllDue}
                   </button>
                   <button
                     type="button"
                     className={`chip ${dueFilter === 'overdue' ? 'is-active' : ''}`}
                     onClick={() => setDueFilter('overdue')}
                   >
-                    {strings.payments.filterOverdueOnly}
+                    {t.payments.filterOverdueOnly}
                   </button>
                 </div>
               </div>
@@ -511,19 +628,20 @@ export function PaymentsPage() {
                     <Clock size={20} />
                   </div>
                   <p className="caption" style={{ margin: 0 }}>
-                    {strings.payments.emptyDue}
+                    {t.payments.emptyDue}
                   </p>
                 </div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                   {filteredDueInvoices.map((inv) => {
+                    const invCurr = normalizeCurrency(inv.currency);
                     const due = Math.max(0, Number(inv.total) - Number(inv.amount_paid));
                     const items = itemsByInvoice[inv.id] || [];
                     const itemSummary = items
                       .slice(0, 3)
                       .map((it) => `${it.quantity}× ${it.description}`)
                       .join(', ');
-                    const moreCount = items.length > 3 ? ` +${items.length - 3} more` : '';
+                    const moreCount = items.length > 3 ? ` +${items.length - 3}` : '';
                     return (
                       <div
                         key={inv.id}
@@ -548,11 +666,11 @@ export function PaymentsPage() {
                                 to={`/customers/${inv.customer_id}`}
                                 style={{ color: 'inherit', textDecoration: 'none' }}
                               >
-                                {inv.customers?.name || '—'}
+                                {inv.customers ? localizedName(inv.customers) : '—'}
                               </Link>{' '}
                               ·{' '}
                               <Link to={`/invoices/${inv.id}`} style={{ color: 'inherit' }}>
-                                {inv.invoice_number}
+                                <bdi dir="ltr">{inv.invoice_number}</bdi>
                               </Link>
                             </div>
                             {itemSummary && (
@@ -562,7 +680,7 @@ export function PaymentsPage() {
                               </div>
                             )}
                             <div className="caption" style={{ marginTop: 2 }}>
-                              {strings.sales.dueDate}: {formatDisplayDate(inv.due_date)}
+                              {t.sales.dueDate}: {formatDisplayDate(inv.due_date, lang)}
                             </div>
                           </div>
 
@@ -576,7 +694,7 @@ export function PaymentsPage() {
                             }}
                           >
                             <strong className="tabular" style={{ fontSize: 15 }}>
-                              {formatMoney(due, currency)}
+                              {formatMoney(due, invCurr, lang)}
                             </strong>
                             <StatusBadge
                               status={inv.status}
@@ -596,15 +714,15 @@ export function PaymentsPage() {
                           }}
                         >
                           <Link to={`/invoices/${inv.id}`} className="btn btn-secondary btn-sm">
-                            {strings.sales.invoiceHeading}
+                            {t.sales.invoiceHeading}
                           </Link>
                           <button
                             type="button"
                             className="btn btn-primary btn-sm"
-                            onClick={() => handleSelectDueCustomer(inv.customer_id, due)}
+                            onClick={() => handleSelectDueInvoice(inv, due)}
                           >
                             <CreditCard size={14} />
-                            {strings.payments.collectNow}
+                            {t.payments.collectNow}
                           </button>
                         </div>
                       </div>
@@ -619,11 +737,12 @@ export function PaymentsPage() {
               <div className="skeleton" style={{ height: 52 }} />
             </div>
           ) : recentPayments.length === 0 ? (
-            <p className="caption">{strings.payments.emptyRecent}</p>
+            <p className="caption">{t.payments.emptyRecent}</p>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               {recentPayments.map((p) => {
                 const isReversed = Boolean(p.reversed_at);
+                const pCurr = normalizeCurrency(p.currency);
                 return (
                   <div
                     key={p.id}
@@ -637,19 +756,24 @@ export function PaymentsPage() {
                   >
                     <div>
                       <div style={{ fontWeight: 700 }}>
-                        {p.customers?.name || '—'} ·{' '}
+                        {p.customers ? localizedName(p.customers) : '—'} ·{' '}
                         <Link to={`/invoices/${p.invoice_id}`} style={{ color: 'inherit' }}>
-                          {p.invoices?.invoice_number || 'Invoice'}
+                          <bdi dir="ltr">{p.invoices?.invoice_number || t.sales.invoiceHeading}</bdi>
                         </Link>
                       </div>
                       <div className="caption">
-                        {formatDisplayDate(p.paid_on)} ·{' '}
-                        {strings.paymentMethods[p.method] || p.method}
-                        {p.reference ? ` · ${p.reference}` : ''}
+                        {formatDisplayDate(p.paid_on, lang)} ·{' '}
+                        {t.paymentMethods[p.method] || p.method}
+                        {p.reference && (
+                          <>
+                            {' '}
+                            · <bdi dir="ltr">{p.reference}</bdi>
+                          </>
+                        )}
                       </div>
                       {isReversed && (
                         <div className="caption text-red">
-                          {strings.sales.reversedLabel}: {p.reversal_reason || 'Reversed'}
+                          {t.sales.reversedLabel}: {p.reversal_reason || t.sales.reversedLabel}
                         </div>
                       )}
                     </div>
@@ -660,7 +784,7 @@ export function PaymentsPage() {
                         color: isReversed ? 'var(--muted)' : 'var(--ink)',
                       }}
                     >
-                      {formatMoney(p.amount, currency)}
+                      {formatMoney(p.amount, pCurr, lang)}
                     </strong>
                   </div>
                 );

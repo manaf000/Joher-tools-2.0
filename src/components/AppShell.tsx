@@ -9,21 +9,24 @@ import {
   Home,
   LogOut,
   MoreHorizontal,
+  Package,
   Receipt,
   Search,
   Settings as SettingsIcon,
   ShoppingBag,
   Users,
-  Wrench,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import { strings } from '../constants/strings.en';
+import { useLanguage } from '../contexts/LanguageContext';
 import { ModalSheet } from './ModalSheet';
 import { requireSupabase } from '../lib/supabase';
+import { normalizeCurrency } from '../lib/currency';
 import { formatDisplayDate, formatMoney } from '../lib/format';
 import { getPermissions } from '../lib/permissions';
 import { slidePill } from '../lib/slidePill';
 import { PWAInstallButton } from './PWAInstallButton';
+import { LanguageSwitch } from './LanguageSwitch';
+import { CalculatorPopup } from './CalculatorPopup';
 import type { UserRole } from '../types/database';
 
 interface NavItem {
@@ -33,68 +36,42 @@ interface NavItem {
   roles: UserRole[];
 }
 
-const ALL_NAV_ITEMS: NavItem[] = [
-  { to: '/', label: strings.nav.home, icon: Home, roles: ['owner', 'manager', 'accountant', 'staff'] },
-  {
-    to: '/sales',
-    label: strings.nav.sales,
-    icon: ShoppingBag,
-    roles: ['owner', 'manager', 'accountant', 'staff'],
-  },
-  {
-    to: '/invoices',
-    label: strings.nav.invoices,
-    icon: FileText,
-    roles: ['owner', 'manager', 'accountant', 'staff'],
-  },
-  {
-    to: '/payments',
-    label: strings.nav.payments,
-    icon: CreditCard,
-    roles: ['owner', 'manager', 'accountant'],
-  },
-  {
-    to: '/customers',
-    label: strings.nav.customers,
-    icon: Users,
-    roles: ['owner', 'manager', 'accountant', 'staff'],
-  },
-  {
-    to: '/expenses',
-    label: strings.nav.expenses,
-    icon: Receipt,
-    roles: ['owner', 'manager', 'accountant'],
-  },
-  {
-    to: '/tools',
-    label: strings.nav.tools,
-    icon: Wrench,
-    roles: ['owner', 'manager', 'accountant', 'staff'],
-  },
-  {
-    to: '/reports',
-    label: strings.nav.reports,
-    icon: BarChart3,
-    roles: ['owner', 'manager', 'accountant'],
-  },
-  {
-    to: '/settings',
-    label: strings.nav.settings,
-    icon: SettingsIcon,
-    roles: ['owner', 'manager', 'accountant', 'staff'],
-  },
-];
-
 interface QuickSearchResults {
-  invoices: { id: string; invoice_number: string; total: number; invoice_date: string }[];
-  quotes: { id: string; quote_number: string; total: number; quote_date: string }[];
-  orders: { id: string; order_number: string; total: number; order_date: string }[];
-  customers: { id: string; name: string; city: string | null }[];
-  tools: { id: string; name: string; sku: string | null; sell_price: number }[];
+  invoices: {
+    id: string;
+    invoice_number: string;
+    total: number;
+    currency: string | null;
+    invoice_date: string;
+  }[];
+  quotes: {
+    id: string;
+    quote_number: string;
+    total: number;
+    currency: string | null;
+    quote_date: string;
+  }[];
+  orders: {
+    id: string;
+    order_number: string;
+    total: number;
+    currency: string | null;
+    order_date: string;
+  }[];
+  customers: { id: string; name: string; name_ar: string | null; city: string | null }[];
+  products: {
+    id: string;
+    name: string;
+    name_ar: string | null;
+    sku: string | null;
+    sell_price: number;
+    price_currency: string | null;
+  }[];
 }
 
 export function AppShell({ children }: { children: React.ReactNode }) {
-  const { role, roleRow, user, currency, signOut } = useAuth();
+  const { role, roleRow, user, signOut } = useAuth();
+  const { t, lang, localizedName } = useLanguage();
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -108,7 +85,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     quotes: [],
     orders: [],
     customers: [],
-    tools: [],
+    products: [],
   });
   const avatarMenuRef = useRef<HTMLDivElement | null>(null);
   const desktopNavRef = useRef<HTMLElement | null>(null);
@@ -117,11 +94,63 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const mobilePillRef = useRef<HTMLSpanElement | null>(null);
   const searchSeqRef = useRef(0);
 
+  const allNavItems: NavItem[] = [
+    { to: '/', label: t.nav.home, icon: Home, roles: ['owner', 'manager', 'accountant', 'staff'] },
+    {
+      to: '/sales',
+      label: t.nav.sales,
+      icon: ShoppingBag,
+      roles: ['owner', 'manager', 'accountant', 'staff'],
+    },
+    {
+      to: '/invoices',
+      label: t.nav.invoices,
+      icon: FileText,
+      roles: ['owner', 'manager', 'accountant', 'staff'],
+    },
+    {
+      to: '/payments',
+      label: t.nav.payments,
+      icon: CreditCard,
+      roles: ['owner', 'manager', 'accountant'],
+    },
+    {
+      to: '/customers',
+      label: t.nav.customers,
+      icon: Users,
+      roles: ['owner', 'manager', 'accountant', 'staff'],
+    },
+    {
+      to: '/expenses',
+      label: t.nav.expenses,
+      icon: Receipt,
+      roles: ['owner', 'manager', 'accountant'],
+    },
+    {
+      to: '/products',
+      label: t.nav.products,
+      icon: Package,
+      roles: ['owner', 'manager', 'accountant', 'staff'],
+    },
+    {
+      to: '/reports',
+      label: t.nav.reports,
+      icon: BarChart3,
+      roles: ['owner', 'manager', 'accountant'],
+    },
+    {
+      to: '/settings',
+      label: t.nav.settings,
+      icon: SettingsIcon,
+      roles: ['owner', 'manager', 'accountant', 'staff'],
+    },
+  ];
+
   const perms = getPermissions(role);
-  const visibleNavItems = ALL_NAV_ITEMS.filter((item) => perms.canAccessRoute(item.roles));
+  const visibleNavItems = allNavItems.filter((item) => perms.canAccessRoute(item.roles));
 
   const displayName =
-    roleRow?.full_name?.trim() || user?.email?.split('@')[0] || 'Team Member';
+    roleRow?.full_name?.trim() || user?.email?.split('@')[0] || (lang === 'ar' ? 'عضو الفريق' : 'Team Member');
   const initials =
     displayName
       .split(/\s+/)
@@ -158,7 +187,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     if (!searchOpen) return;
     const q = searchQuery.trim();
     if (!q) {
-      setSearchResults({ invoices: [], quotes: [], orders: [], customers: [], tools: [] });
+      setSearchResults({ invoices: [], quotes: [], orders: [], customers: [], products: [] });
       setSearchLoading(false);
       return;
     }
@@ -169,30 +198,34 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       try {
         const sb = requireSupabase();
         const pattern = `%${q}%`;
-        const [invRes, quoteRes, ordRes, custRes, toolRes] = await Promise.all([
+        const [invRes, quoteRes, ordRes, custRes, prodRes] = await Promise.all([
           sb
             .from('invoices')
-            .select('id, invoice_number, total, invoice_date')
+            .select('id, invoice_number, total, currency, invoice_date')
             .ilike('invoice_number', pattern)
             .order('invoice_date', { ascending: false })
             .limit(4),
           sb
             .from('quotes')
-            .select('id, quote_number, total, quote_date')
+            .select('id, quote_number, total, currency, quote_date')
             .ilike('quote_number', pattern)
             .order('quote_date', { ascending: false })
             .limit(4),
           sb
             .from('orders')
-            .select('id, order_number, total, order_date')
+            .select('id, order_number, total, currency, order_date')
             .ilike('order_number', pattern)
             .order('order_date', { ascending: false })
             .limit(4),
-          sb.from('customers').select('id, name, city').ilike('name', pattern).limit(5),
+          sb
+            .from('customers')
+            .select('id, name, name_ar, city')
+            .or(`name.ilike.${pattern},name_ar.ilike.${pattern}`)
+            .limit(5),
           sb
             .from('tools')
-            .select('id, name, sku, sell_price')
-            .or(`name.ilike.${pattern},sku.ilike.${pattern}`)
+            .select('id, name, name_ar, sku, sell_price, price_currency')
+            .or(`name.ilike.${pattern},name_ar.ilike.${pattern},sku.ilike.${pattern}`)
             .limit(5),
         ]);
 
@@ -202,11 +235,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           quotes: (quoteRes.data as QuickSearchResults['quotes']) || [],
           orders: (ordRes.data as QuickSearchResults['orders']) || [],
           customers: (custRes.data as QuickSearchResults['customers']) || [],
-          tools: (toolRes.data as QuickSearchResults['tools']) || [],
+          products: (prodRes.data as QuickSearchResults['products']) || [],
         });
       } catch {
         if (seq === searchSeqRef.current) {
-          setSearchResults({ invoices: [], quotes: [], orders: [], customers: [], tools: [] });
+          setSearchResults({ invoices: [], quotes: [], orders: [], customers: [], products: [] });
         }
       } finally {
         if (seq === searchSeqRef.current) {
@@ -240,7 +273,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
     syncNavPill(desktopNavRef.current, desktopPillRef.current);
     syncNavPill(mobileNavRef.current, mobilePillRef.current);
-  }, [location.pathname, location.search, moreOpen, visibleNavItems.length]);
+  }, [location.pathname, location.search, moreOpen, visibleNavItems.length, lang]);
 
   useEffect(() => {
     const observers: ResizeObserver[] = [];
@@ -277,10 +310,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               />
             </svg>
           </span>
-          <span>{strings.appName}</span>
+          <span>{lang === 'ar' ? t.appNameAr : t.appName}</span>
         </Link>
 
-        <nav ref={desktopNavRef} className="desktop-nav" aria-label="Main navigation">
+        <nav ref={desktopNavRef} className="desktop-nav" aria-label={t.nav.home}>
           <span ref={desktopPillRef} className="nav-sliding-pill" aria-hidden="true" />
           {visibleNavItems.map((item) => (
             <NavLink
@@ -295,12 +328,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </nav>
 
         <div className="topbar-actions">
+          <LanguageSwitch />
           <PWAInstallButton />
 
           <button
             type="button"
             className="icon-circle-btn"
-            aria-label={strings.nav.quickSearch}
+            aria-label={t.nav.quickSearch}
             onClick={() => {
               setSearchQuery('');
               setSearchOpen(true);
@@ -313,7 +347,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <button
               type="button"
               className="avatar-btn"
-              aria-label="Account menu"
+              aria-label={displayName}
               aria-expanded={avatarOpen}
               onClick={() => setAvatarOpen((v) => !v)}
             >
@@ -324,7 +358,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <div className="avatar-dropdown" role="menu">
                 <div className="avatar-dropdown-header">
                   <p className="avatar-dropdown-name">{displayName}</p>
-                  <p className="avatar-dropdown-role">{role ? strings.roles[role] : ''}</p>
+                  <p className="avatar-dropdown-role">{role ? t.roles[role] : ''}</p>
                 </div>
                 <button
                   type="button"
@@ -336,7 +370,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   }}
                 >
                   <LogOut size={16} />
-                  {strings.common.signOut}
+                  {t.common.signOut}
                 </button>
               </div>
             )}
@@ -346,7 +380,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       <main className="app-main">{children}</main>
 
-      <nav className="mobile-bottom-nav-wrap" aria-label="Mobile navigation">
+      <CalculatorPopup />
+
+      <nav className="mobile-bottom-nav-wrap" aria-label={t.nav.home}>
         <div ref={mobileNavRef} className="mobile-bottom-nav">
           <span ref={mobilePillRef} className="nav-sliding-pill" aria-hidden="true" />
           <NavLink
@@ -355,7 +391,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             className={({ isActive }) => `mobile-nav-item ${isActive ? 'is-active' : ''}`}
           >
             <Home size={18} />
-            <span>{strings.nav.home}</span>
+            <span>{t.nav.home}</span>
           </NavLink>
 
           <NavLink
@@ -365,7 +401,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             }
           >
             <ShoppingBag size={18} />
-            <span>{strings.nav.sales}</span>
+            <span>{t.nav.sales}</span>
           </NavLink>
 
           <NavLink
@@ -375,7 +411,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             }
           >
             <FileText size={18} />
-            <span>{strings.nav.invoices}</span>
+            <span>{t.nav.invoices}</span>
           </NavLink>
 
           <NavLink
@@ -383,22 +419,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             className={({ isActive }) => `mobile-nav-item ${isActive ? 'is-active' : ''}`}
           >
             <Users size={18} />
-            <span>{strings.nav.customers}</span>
+            <span>{t.nav.customers}</span>
           </NavLink>
 
           <button
             type="button"
             className={`mobile-nav-item ${isMoreActive || moreOpen ? 'is-active' : ''}`}
             onClick={() => setMoreOpen(true)}
-            aria-label={strings.nav.more}
+            aria-label={t.nav.more}
           >
             <MoreHorizontal size={18} />
-            <span>{strings.nav.more}</span>
+            <span>{t.nav.more}</span>
           </button>
         </div>
       </nav>
 
-      <ModalSheet open={moreOpen} title={strings.nav.more} onClose={() => setMoreOpen(false)}>
+      <ModalSheet open={moreOpen} title={t.nav.more} onClose={() => setMoreOpen(false)}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           {moreItems.map((item) => {
             const Icon = item.icon;
@@ -431,14 +467,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             }}
           >
             <LogOut size={18} />
-            <span>{strings.common.signOut}</span>
+            <span>{t.common.signOut}</span>
           </button>
         </div>
       </ModalSheet>
 
       <ModalSheet
         open={searchOpen}
-        title={strings.nav.quickSearch}
+        title={t.nav.quickSearch}
         onClose={() => setSearchOpen(false)}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -447,21 +483,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <input
               type="search"
               className="input"
-              placeholder="Search invoices, quotes, orders, customers, tools..."
+              placeholder={t.nav.quickSearchPlaceholder}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               autoFocus
             />
           </div>
 
-          {searchLoading && <p className="caption">{strings.common.loading}</p>}
+          {searchLoading && <p className="caption">{t.common.loading}</p>}
 
           {!searchLoading && searchQuery.trim() && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               {searchResults.invoices.length > 0 && (
                 <div>
                   <p className="caption" style={{ fontWeight: 700, marginBottom: 4 }}>
-                    {strings.sales.tabInvoices}
+                    {t.nav.invoices}
                   </p>
                   {searchResults.invoices.map((inv) => (
                     <button
@@ -474,9 +510,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                       }}
                     >
                       <FileText size={16} />
-                      <span style={{ flex: 1 }}>{inv.invoice_number}</span>
+                      <span style={{ flex: 1 }}>
+                        <bdi dir="ltr">{inv.invoice_number}</bdi>
+                      </span>
                       <span className="caption tabular">
-                        {formatDisplayDate(inv.invoice_date)} · {formatMoney(inv.total, currency)}
+                        {formatDisplayDate(inv.invoice_date, lang)} ·{' '}
+                        {formatMoney(inv.total, normalizeCurrency(inv.currency), lang)}
                       </span>
                     </button>
                   ))}
@@ -486,7 +525,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               {searchResults.quotes.length > 0 && (
                 <div>
                   <p className="caption" style={{ fontWeight: 700, marginBottom: 4 }}>
-                    {strings.sales.tabQuotes}
+                    {t.sales.tabQuotes}
                   </p>
                   {searchResults.quotes.map((q) => (
                     <button
@@ -499,9 +538,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                       }}
                     >
                       <FileCheck2 size={16} />
-                      <span style={{ flex: 1 }}>{q.quote_number}</span>
+                      <span style={{ flex: 1 }}>
+                        <bdi dir="ltr">{q.quote_number}</bdi>
+                      </span>
                       <span className="caption tabular">
-                        {formatDisplayDate(q.quote_date)} · {formatMoney(q.total, currency)}
+                        {formatDisplayDate(q.quote_date, lang)} ·{' '}
+                        {formatMoney(q.total, normalizeCurrency(q.currency), lang)}
                       </span>
                     </button>
                   ))}
@@ -511,7 +553,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               {searchResults.orders.length > 0 && (
                 <div>
                   <p className="caption" style={{ fontWeight: 700, marginBottom: 4 }}>
-                    {strings.sales.tabOrders}
+                    {t.sales.tabOrders}
                   </p>
                   {searchResults.orders.map((o) => (
                     <button
@@ -524,9 +566,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                       }}
                     >
                       <ClipboardList size={16} />
-                      <span style={{ flex: 1 }}>{o.order_number}</span>
+                      <span style={{ flex: 1 }}>
+                        <bdi dir="ltr">{o.order_number}</bdi>
+                      </span>
                       <span className="caption tabular">
-                        {formatDisplayDate(o.order_date)} · {formatMoney(o.total, currency)}
+                        {formatDisplayDate(o.order_date, lang)} ·{' '}
+                        {formatMoney(o.total, normalizeCurrency(o.currency), lang)}
                       </span>
                     </button>
                   ))}
@@ -536,7 +581,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               {searchResults.customers.length > 0 && (
                 <div>
                   <p className="caption" style={{ fontWeight: 700, marginBottom: 4 }}>
-                    {strings.nav.customers}
+                    {t.nav.customers}
                   </p>
                   {searchResults.customers.map((c) => (
                     <button
@@ -549,33 +594,37 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                       }}
                     >
                       <Users size={16} />
-                      <span style={{ flex: 1 }}>{c.name}</span>
+                      <span style={{ flex: 1 }}>{localizedName(c)}</span>
                       {c.city && <span className="caption">{c.city}</span>}
                     </button>
                   ))}
                 </div>
               )}
 
-              {searchResults.tools.length > 0 && (
+              {searchResults.products.length > 0 && (
                 <div>
                   <p className="caption" style={{ fontWeight: 700, marginBottom: 4 }}>
-                    {strings.nav.tools}
+                    {t.nav.products}
                   </p>
-                  {searchResults.tools.map((t) => (
+                  {searchResults.products.map((p) => (
                     <button
-                      key={t.id}
+                      key={p.id}
                       type="button"
                       className="dropdown-item-btn"
                       onClick={() => {
                         setSearchOpen(false);
-                        navigate('/tools');
+                        navigate('/products');
                       }}
                     >
-                      <Wrench size={16} />
-                      <span style={{ flex: 1 }}>{t.name}</span>
+                      <Package size={16} />
+                      <span style={{ flex: 1 }}>{localizedName(p)}</span>
                       <span className="caption tabular">
-                        {t.sku ? `${t.sku} · ` : ''}
-                        {formatMoney(t.sell_price, currency)}
+                        {p.sku && (
+                          <>
+                            <bdi dir="ltr">{p.sku}</bdi> ·{' '}
+                          </>
+                        )}
+                        {formatMoney(p.sell_price, normalizeCurrency(p.price_currency), lang)}
                       </span>
                     </button>
                   ))}
@@ -586,8 +635,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 searchResults.quotes.length === 0 &&
                 searchResults.orders.length === 0 &&
                 searchResults.customers.length === 0 &&
-                searchResults.tools.length === 0 && (
-                  <p className="caption">{strings.common.noResults}</p>
+                searchResults.products.length === 0 && (
+                  <p className="caption">{t.common.noResults}</p>
                 )}
             </div>
           )}

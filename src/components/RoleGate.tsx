@@ -2,7 +2,7 @@ import React from 'react';
 import { Navigate } from 'react-router-dom';
 import { LogOut, RotateCcw, ShieldAlert } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import { strings } from '../constants/strings.en';
+import { useLanguage } from '../contexts/LanguageContext';
 import { getPermissions } from '../lib/permissions';
 import type { UserRole } from '../types/database';
 
@@ -22,6 +22,7 @@ export function RoleGate({ allowedRoles, children }: RoleGateProps) {
     retryContext,
     signOut,
   } = useAuth();
+  const { t } = useLanguage();
   const perms = getPermissions(role);
 
   if (loading || (session && !passwordRecovery && contextLoading && !role && !contextError)) {
@@ -48,7 +49,7 @@ export function RoleGate({ allowedRoles, children }: RoleGateProps) {
             <ShieldAlert size={22} />
           </div>
           <h1 className="page-title" style={{ fontSize: 20 }}>
-            Unable to load account access
+            {t.auth.unableLoadAccess}
           </h1>
           <p className="caption" style={{ fontSize: 14 }}>
             {contextError}
@@ -56,11 +57,11 @@ export function RoleGate({ allowedRoles, children }: RoleGateProps) {
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', justifyContent: 'center' }}>
             <button type="button" className="btn btn-primary" onClick={() => void retryContext()}>
               <RotateCcw size={16} />
-              {strings.common.retry}
+              {t.common.retry}
             </button>
             <button type="button" className="btn btn-secondary" onClick={() => void signOut()}>
               <LogOut size={16} />
-              {strings.common.signOut}
+              {t.common.signOut}
             </button>
           </div>
         </div>
@@ -76,14 +77,14 @@ export function RoleGate({ allowedRoles, children }: RoleGateProps) {
             <ShieldAlert size={22} />
           </div>
           <h1 className="page-title" style={{ fontSize: 22 }}>
-            {strings.auth.noAccessTitle}
+            {t.auth.noAccessTitle}
           </h1>
           <p className="text-muted" style={{ margin: 0, fontSize: 14 }}>
-            {strings.auth.noAccessBody}
+            {t.auth.noAccessBody}
           </p>
           <button type="button" className="btn btn-primary" onClick={() => void signOut()}>
             <LogOut size={16} />
-            {strings.common.signOut}
+            {t.common.signOut}
           </button>
         </div>
       </div>

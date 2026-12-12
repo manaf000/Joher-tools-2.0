@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Download, Edit3, Plus, Receipt, Trash2 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { useLanguage } from '../contexts/LanguageContext';
 import { useToast } from '../contexts/ToastContext';
 import { requireSupabase } from '../lib/supabase';
+import { CURRENCIES, normalizeCurrency, sumByCurrency } from '../lib/currency';
 import {
-  escapeCsvCell,
+  addDaysYMD,
   extractErrorMessage,
   formatDisplayDate,
   formatMoney,
@@ -12,11 +14,20 @@ import {
   getMonthEndYMD,
   shiftYearMonth,
 } from '../lib/format';
-import { strings } from '../constants/strings.en';
+import { exportToXlsx } from '../lib/excel';
 import { getPermissions } from '../lib/permissions';
-import type { Expense, ExpenseCategory } from '../types/database';
+import type {
+  CurrencyCode,
+  Expense,
+  ExpenseCategory,
+  PagePeriod,
+  PaymentMethod,
+} from '../types/database';
 import { ModalSheet } from '../components/ModalSheet';
 import { MotionDiv, MotionSection } from '../components/MotionCard';
+import { SlidingSegmented } from '../components/SlidingSegmented';
+import { PageSettingsButton } from '../components/PageSettingsDrawer';
+import { DeleteRecordModal } from '../components/DeleteRecordModal';
 
 const CATEGORIES: ExpenseCategory[] = [
   'purchases',
@@ -30,28 +41,40 @@ const CATEGORIES: ExpenseCategory[] = [
   'other',
 ];
 
+const PAID_VIA_OPTIONS: PaymentMethod[] = ['cash', 'bank_transfer', 'cheque', 'card', 'other'];
+
 interface ExpenseFormState {
   expense_date: string;
   category: ExpenseCategory;
   description: string;
   supplier: string;
+  currency: CurrencyCode;
   amount: string;
   vat_amount: string;
-  paid_via: string;
+  paid_via: PaymentMethod;
   reference: string;
 }
 
 export function ExpensesPage() {
-  const { role, currency, today } = useAuth();
+  const { role, today, pageSettings } = useAuth();
+  const { t, lang } = useLanguage();
   const { showToast } = useToast();
   const canDelete = getPermissions(role).canDeleteExpenses;
 
+  const defaultPeriod: PagePeriod = pageSettings.expenses?.default_period || 'month';
+  const [period, setPeriod] = useState<PagePeriod>(defaultPeriod);
   const [yearMonth, setYearMonth] = useState(() => today.slice(0, 7));
   const [catFilter, setCatFilter] = useState<'all' | ExpenseCategory>('all');
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const seqRef = useRef(0);
+
+  useEffect(() => {
+    if (pageSettings.expenses?.default_period) {
+      setPeriod(pageSettings.expenses.default_period);
+    }
+  }, [pageSettings.expenses?.default_period]);
 
   const [sheetOpen, setSheetOpen] = useState(false);
   const [editing, setEditing] = useState<Expense | null>(null);
@@ -60,9 +83,10 @@ export function ExpensesPage() {
     category: 'purchases',
     description: '',
     supplier: '',
+    currency: 'YER',
     amount: '',
     vat_amount: '0',
-    paid_via: 'bank_transfer',
+    paid_via: 'cash',
     reference: '',
   });
   const [saving, setSaving] = useState(false);
@@ -70,6 +94,13 @@ export function ExpensesPage() {
 
   const [deleteTarget, setDeleteTarget] = useState<Expense | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const dateRange = useMemo(() => {
+    if (period === 'today') return { from: today, to: today };
+    if (period === 'week') return { from: addDaysYMD(today, -6), to: today };
+    return { from: `${yearMonth}-01`, to: getMonthEndYMD(yearMonth) };
+  }, [period, today, yearMonth]);
 
   const loadExpenses = useCallback(async () => {
     const seq = ++seqRef.current;
@@ -77,13 +108,11 @@ export function ExpensesPage() {
     setError(null);
     try {
       const sb = requireSupabase();
-      const from = `${yearMonth}-01`;
-      const to = getMonthEndYMD(yearMonth);
       const { data, error: err } = await sb
         .from('expenses')
         .select('*')
-        .gte('expense_date', from)
-        .lte('expense_date', to)
+        .gte('expense_date', dateRange.from)
+        .lte('expense_date', dateRange.to)
         .order('expense_date', { ascending: false });
       if (seq !== seqRef.current) return;
       if (err) throw err;
@@ -94,7 +123,7 @@ export function ExpensesPage() {
     } finally {
       if (seq === seqRef.current) setLoading(false);
     }
-  }, [yearMonth]);
+  }, [dateRange]);
 
   useEffect(() => {
     void loadExpenses();
@@ -105,19 +134,28 @@ export function ExpensesPage() {
     return expenses.filter((e) => e.category === catFilter);
   }, [expenses, catFilter]);
 
-  const monthTotal = useMemo(
-    () => expenses.reduce((sum, e) => sum + Number(e.amount || 0), 0),
+  const totalsByCurrency = useMemo(
+    () =>
+      sumByCurrency(
+        expenses,
+        (e) => e.currency,
+        (e) => Number(e.amount || 0)
+      ),
     [expenses]
   );
 
   const categoryBreakdown = useMemo(() => {
-    const map: Record<string, number> = {};
+    const map: Record<string, Partial<Record<CurrencyCode, number>>> = {};
     for (const e of expenses) {
-      map[e.category] = (map[e.category] || 0) + Number(e.amount || 0);
+      const curr = normalizeCurrency(e.currency);
+      if (!map[e.category]) map[e.category] = {};
+      map[e.category][curr] = (map[e.category][curr] || 0) + Number(e.amount || 0);
     }
-    return Object.entries(map)
-      .map(([cat, total]) => ({ cat: cat as ExpenseCategory, total }))
-      .sort((a, b) => b.total - a.total);
+    return Object.entries(map).map(([cat, byCurr]) => ({
+      cat: cat as ExpenseCategory,
+      byCurr,
+      count: expenses.filter((e) => e.category === cat).length,
+    }));
   }, [expenses]);
 
   const openAdd = () => {
@@ -128,9 +166,10 @@ export function ExpensesPage() {
       category: 'purchases',
       description: '',
       supplier: '',
+      currency: 'YER',
       amount: '',
       vat_amount: '0',
-      paid_via: 'bank_transfer',
+      paid_via: 'cash',
       reference: '',
     });
     setSheetOpen(true);
@@ -139,14 +178,18 @@ export function ExpensesPage() {
   const openEdit = (exp: Expense) => {
     setEditing(exp);
     setFormError(null);
+    const via = PAID_VIA_OPTIONS.includes(exp.paid_via as PaymentMethod)
+      ? (exp.paid_via as PaymentMethod)
+      : 'other';
     setForm({
       expense_date: exp.expense_date,
       category: exp.category,
       description: exp.description || '',
       supplier: exp.supplier || '',
+      currency: normalizeCurrency(exp.currency),
       amount: String(exp.amount ?? ''),
       vat_amount: String(exp.vat_amount ?? 0),
-      paid_via: exp.paid_via || '',
+      paid_via: via,
       reference: exp.reference || '',
     });
     setSheetOpen(true);
@@ -157,21 +200,17 @@ export function ExpensesPage() {
     setFormError(null);
 
     if (!form.description.trim()) {
-      setFormError('Description is required.');
+      setFormError(`${t.expenses.description} *`);
       return;
     }
     const amount = Number(form.amount);
     if (!Number.isFinite(amount) || amount <= 0) {
-      setFormError('Amount must be greater than 0.');
+      setFormError(`${t.common.amount} > 0`);
       return;
     }
     const vatAmount = Number(form.vat_amount || 0);
-    if (!Number.isFinite(vatAmount) || vatAmount < 0) {
-      setFormError('VAT amount must be 0 or greater.');
-      return;
-    }
-    if (vatAmount > amount) {
-      setFormError('VAT amount must not exceed total amount.');
+    if (!Number.isFinite(vatAmount) || vatAmount < 0 || vatAmount > amount) {
+      setFormError(`${t.expenses.vatAmount}: 0..${amount}`);
       return;
     }
 
@@ -183,20 +222,20 @@ export function ExpensesPage() {
         category: form.category,
         description: form.description.trim(),
         supplier: form.supplier.trim() || null,
+        currency: form.currency,
         amount,
         vat_amount: vatAmount,
-        paid_via: form.paid_via.trim() || null,
+        paid_via: form.paid_via,
         reference: form.reference.trim() || null,
       };
       if (editing) {
         const { error: err } = await sb.from('expenses').update(payload).eq('id', editing.id);
         if (err) throw err;
-        showToast('Expense updated', 'success');
       } else {
         const { error: err } = await sb.from('expenses').insert(payload);
         if (err) throw err;
-        showToast('Expense added', 'success');
       }
+      showToast(t.common.saved, 'success');
       setSheetOpen(false);
       await loadExpenses();
     } catch (err) {
@@ -206,125 +245,177 @@ export function ExpensesPage() {
     }
   };
 
-  const handleDelete = async () => {
+  const handleConfirmDelete = async () => {
     if (!deleteTarget) return;
     setDeleting(true);
+    setDeleteError(null);
     try {
       const sb = requireSupabase();
-      const { error: err } = await sb.from('expenses').delete().eq('id', deleteTarget.id);
+      const { error: err } = await sb.rpc('delete_record', {
+        p_kind: 'expense',
+        p_id: deleteTarget.id,
+      });
       if (err) throw err;
-      showToast('Expense deleted', 'success');
+      showToast(t.common.deleted, 'success');
       setDeleteTarget(null);
       await loadExpenses();
     } catch (err) {
-      showToast(extractErrorMessage(err), 'error');
+      setDeleteError(extractErrorMessage(err));
     } finally {
       setDeleting(false);
     }
   };
 
-  const handleExportCsv = () => {
-    const headers = [
-      'Date',
-      'Category',
-      'Description',
-      'Supplier',
-      'Amount',
-      'VAT',
-      'Paid via',
-      'Reference',
-    ];
-    const rows = visibleExpenses.map((e) => [
-      e.expense_date,
-      strings.expenseCategories[e.category] || e.category,
-      e.description,
-      e.supplier || '',
-      e.amount,
-      e.vat_amount,
-      e.paid_via || '',
-      e.reference || '',
-    ]);
-    const csv = [headers, ...rows].map((r) => r.map(escapeCsvCell).join(',')).join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `johar-tools-expenses-${yearMonth}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+  const handleExportExcel = async () => {
+    if (visibleExpenses.length === 0) {
+      showToast(t.common.noDataToExport, 'info');
+      return;
+    }
+    await exportToXlsx(
+      `joher-expenses-${dateRange.from}-${dateRange.to}`,
+      t.expenses.title,
+      [
+        { header: 'Date', key: 'date', width: 14, getValue: (r) => r.date },
+        { header: 'Category', key: 'category', width: 16, getValue: (r) => r.category },
+        { header: 'Description', key: 'description', width: 28, getValue: (r) => r.description },
+        { header: 'Supplier', key: 'supplier', width: 20, getValue: (r) => r.supplier },
+        { header: 'Currency', key: 'currency', width: 10, getValue: (r) => r.currency },
+        { header: 'Amount', key: 'amount', width: 14, getValue: (r) => r.amount },
+        { header: 'VAT', key: 'vat', width: 12, getValue: (r) => r.vat },
+        { header: 'Paid Via', key: 'paid_via', width: 14, getValue: (r) => r.paid_via },
+        { header: 'Reference', key: 'reference', width: 16, getValue: (r) => r.reference },
+      ],
+      visibleExpenses.map((ex) => ({
+        date: ex.expense_date,
+        category: t.expenseCategories[ex.category] || ex.category,
+        description: ex.description,
+        supplier: ex.supplier || '',
+        currency: normalizeCurrency(ex.currency),
+        amount: ex.amount,
+        vat: ex.vat_amount,
+        paid_via: ex.paid_via ? t.paymentMethods[ex.paid_via as PaymentMethod] || ex.paid_via : '',
+        reference: ex.reference || '',
+      }))
+    );
+    showToast(t.common.exportedToast, 'success');
   };
+
+  const activeTotalCurrencies = CURRENCIES.filter((c) => (totalsByCurrency[c] || 0) > 0);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
       <div className="page-header">
-        <h1 className="page-title">{strings.expenses.title}</h1>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <h1 className="page-title">{t.expenses.title}</h1>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <PageSettingsButton page="expenses" />
           <button
             type="button"
-            className="btn btn-secondary"
-            onClick={handleExportCsv}
-            disabled={visibleExpenses.length === 0}
+            className="btn btn-secondary btn-sm"
+            onClick={() => void handleExportExcel()}
           >
-            <Download size={16} />
-            {strings.expenses.exportCsv}
+            <Download size={15} />
+            {t.common.exportExcel}
           </button>
           <button type="button" className="btn btn-primary" onClick={openAdd}>
             <Plus size={18} />
-            {strings.expenses.addExpense}
+            {t.expenses.addExpense}
           </button>
         </div>
       </div>
 
       <div className="form-grid form-grid-2">
-        <MotionSection className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }} delay={0}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-            <button
-              type="button"
-              className="icon-circle-btn icon-circle-btn-sm"
-              aria-label="Previous month"
-              onClick={() => setYearMonth((ym) => shiftYearMonth(ym, -1))}
-            >
-              <ChevronLeft size={18} />
-            </button>
-            <strong style={{ fontSize: 16 }}>{formatYearMonthLabel(yearMonth)}</strong>
-            <button
-              type="button"
-              className="icon-circle-btn icon-circle-btn-sm"
-              aria-label="Next month"
-              onClick={() => setYearMonth((ym) => shiftYearMonth(ym, 1))}
-            >
-              <ChevronRight size={18} />
-            </button>
+        <MotionSection
+          className="glass-card"
+          style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
+          delay={0}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+            <SlidingSegmented activeKey={period} role="group" aria-label={t.expenses.title}>
+              <button
+                type="button"
+                className={`segmented-btn ${period === 'today' ? 'is-active' : ''}`}
+                onClick={() => setPeriod('today')}
+              >
+                {t.expenses.periodToday}
+              </button>
+              <button
+                type="button"
+                className={`segmented-btn ${period === 'week' ? 'is-active' : ''}`}
+                onClick={() => setPeriod('week')}
+              >
+                {t.expenses.periodWeek}
+              </button>
+              <button
+                type="button"
+                className={`segmented-btn ${period === 'month' ? 'is-active' : ''}`}
+                onClick={() => setPeriod('month')}
+              >
+                {t.expenses.periodMonth}
+              </button>
+            </SlidingSegmented>
+
+            {period === 'month' && (
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                <button
+                  type="button"
+                  className="icon-circle-btn icon-circle-btn-sm"
+                  aria-label="Previous"
+                  onClick={() => setYearMonth((ym) => shiftYearMonth(ym, -1))}
+                >
+                  <ChevronLeft size={16} className="rtl-flip" />
+                </button>
+                <strong style={{ fontSize: 14 }}>{formatYearMonthLabel(yearMonth, lang)}</strong>
+                <button
+                  type="button"
+                  className="icon-circle-btn icon-circle-btn-sm"
+                  aria-label="Next"
+                  onClick={() => setYearMonth((ym) => shiftYearMonth(ym, 1))}
+                >
+                  <ChevronRight size={16} className="rtl-flip" />
+                </button>
+              </div>
+            )}
           </div>
 
           <div>
-            <div className="caption">{strings.expenses.monthTotal}</div>
-            <div className="tabular" style={{ fontSize: 28, fontWeight: 700 }}>
-              {loading ? '—' : formatMoney(monthTotal, currency)}
-            </div>
+            <div className="caption">{t.expenses.periodTotal}</div>
+            {loading ? (
+              <div className="tabular" style={{ fontSize: 28, fontWeight: 700 }}>
+                —
+              </div>
+            ) : activeTotalCurrencies.length === 0 ? (
+              <div className="tabular" style={{ fontSize: 28, fontWeight: 700 }}>
+                {formatMoney(0, 'YER', lang)}
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 4 }}>
+                {activeTotalCurrencies.map((c) => (
+                  <span key={c} className="tabular" style={{ fontSize: 22, fontWeight: 800 }}>
+                    {formatMoney(totalsByCurrency[c] || 0, c, lang)}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
         </MotionSection>
 
         <MotionSection className="glass-card" delay={0.06}>
-          <h2 className="card-title">{strings.expenses.categoryBreakdown}</h2>
+          <h2 className="card-title">{t.expenses.categoryBreakdown}</h2>
           {categoryBreakdown.length === 0 ? (
             <p className="caption" style={{ marginTop: 10 }}>
-              {strings.expenses.emptyBody}
+              {t.expenses.emptyBody}
             </p>
           ) : (
             <div className="share-list">
               {categoryBreakdown.map((item) => {
-                const pct = monthTotal > 0 ? Math.max(4, (item.total / monthTotal) * 100) : 0;
+                const parts = CURRENCIES.filter((c) => (item.byCurr[c] || 0) > 0).map((c) =>
+                  formatMoney(item.byCurr[c] || 0, c, lang)
+                );
                 return (
                   <div key={item.cat} className="share-row">
                     <div className="share-row-head">
-                      <span>{strings.expenseCategories[item.cat] || item.cat}</span>
-                      <span className="tabular">{formatMoney(item.total, currency)}</span>
-                    </div>
-                    <div className="share-bar-track">
-                      <div className="share-bar-fill" style={{ width: `${pct}%` }} />
+                      <span>{t.expenseCategories[item.cat] || item.cat}</span>
+                      <span className="tabular">{parts.join(' · ')}</span>
                     </div>
                   </div>
                 );
@@ -334,14 +425,18 @@ export function ExpensesPage() {
         </MotionSection>
       </div>
 
-      <MotionSection className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }} delay={0.12}>
-        <div className="chip-row" role="group" aria-label="Filter by category">
+      <MotionSection
+        className="glass-card"
+        style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
+        delay={0.12}
+      >
+        <div className="chip-row" role="group" aria-label={t.expenses.category}>
           <button
             type="button"
             className={`chip ${catFilter === 'all' ? 'is-active' : ''}`}
             onClick={() => setCatFilter('all')}
           >
-            {strings.expenses.allCategories}
+            {t.expenses.allCategories}
           </button>
           {CATEGORIES.map((cat) => (
             <button
@@ -350,7 +445,7 @@ export function ExpensesPage() {
               className={`chip ${catFilter === cat ? 'is-active' : ''}`}
               onClick={() => setCatFilter(cat)}
             >
-              {strings.expenseCategories[cat]}
+              {t.expenseCategories[cat]}
             </button>
           ))}
         </div>
@@ -365,8 +460,12 @@ export function ExpensesPage() {
         {!loading && error && (
           <div className="alert-banner alert-error" style={{ justifyContent: 'space-between' }}>
             <span>{error}</span>
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => void loadExpenses()}>
-              {strings.common.retry}
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => void loadExpenses()}
+            >
+              {t.common.retry}
             </button>
           </div>
         )}
@@ -376,11 +475,11 @@ export function ExpensesPage() {
             <div className="state-icon">
               <Receipt size={22} />
             </div>
-            <p style={{ margin: 0, fontWeight: 700, fontSize: 16 }}>{strings.expenses.emptyTitle}</p>
-            <p className="caption">{strings.expenses.emptyBody}</p>
+            <p style={{ margin: 0, fontWeight: 700, fontSize: 16 }}>{t.expenses.emptyTitle}</p>
+            <p className="caption">{t.expenses.emptyBody}</p>
             <button type="button" className="btn btn-primary btn-sm" onClick={openAdd}>
               <Plus size={16} />
-              {strings.expenses.addExpense}
+              {t.expenses.addExpense}
             </button>
           </div>
         )}
@@ -388,95 +487,107 @@ export function ExpensesPage() {
         {!loading && !error && visibleExpenses.length > 0 && (
           <>
             <div className="mobile-cards-list">
-              {visibleExpenses.map((exp, idx) => (
-                <MotionDiv
-                  key={exp.id}
-                  className="mobile-card-item"
-                  delay={Math.min(idx * 0.03, 0.24)}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                    <strong>{exp.description}</strong>
-                    <span className="tabular" style={{ fontWeight: 700 }}>
-                      {formatMoney(exp.amount, currency)}
-                    </span>
-                  </div>
-                  <div className="caption">
-                    {formatDisplayDate(exp.expense_date)} ·{' '}
-                    {strings.expenseCategories[exp.category] || exp.category}
-                    {exp.supplier ? ` · ${exp.supplier}` : ''}
-                  </div>
-                  <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => openEdit(exp)}
-                    >
-                      <Edit3 size={14} />
-                      {strings.common.edit}
-                    </button>
-                    {canDelete && (
+              {visibleExpenses.map((exp, idx) => {
+                const curr = normalizeCurrency(exp.currency);
+                return (
+                  <MotionDiv
+                    key={exp.id}
+                    className="mobile-card-item"
+                    delay={Math.min(idx * 0.03, 0.24)}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                      <strong>{exp.description}</strong>
+                      <span className="tabular" style={{ fontWeight: 700 }}>
+                        {formatMoney(exp.amount, curr, lang)}
+                      </span>
+                    </div>
+                    <div className="caption">
+                      {formatDisplayDate(exp.expense_date, lang)} ·{' '}
+                      {t.expenseCategories[exp.category] || exp.category}
+                      {exp.supplier ? ` · ${exp.supplier}` : ''}
+                    </div>
+                    <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', alignItems: 'center' }}>
                       <button
                         type="button"
-                        className="btn btn-danger btn-sm"
-                        onClick={() => setDeleteTarget(exp)}
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => openEdit(exp)}
                       >
-                        <Trash2 size={14} />
-                        {strings.common.delete}
+                        <Edit3 size={14} />
+                        {t.common.edit}
                       </button>
-                    )}
-                  </div>
-                </MotionDiv>
-              ))}
+                      {canDelete && (
+                        <button
+                          type="button"
+                          className="btn-trash-subtle"
+                          aria-label={t.common.delete}
+                          onClick={() => {
+                            setDeleteError(null);
+                            setDeleteTarget(exp);
+                          }}
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      )}
+                    </div>
+                  </MotionDiv>
+                );
+              })}
             </div>
 
             <div className="desktop-table-wrap">
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>{strings.common.date}</th>
-                    <th>{strings.expenses.category}</th>
-                    <th>{strings.expenses.description}</th>
-                    <th>{strings.expenses.supplier}</th>
-                    <th className="text-end">{strings.expenses.vatAmount}</th>
-                    <th className="text-end">{strings.common.amount}</th>
-                    <th className="text-end">{strings.common.actions}</th>
+                    <th>{t.common.date}</th>
+                    <th>{t.expenses.category}</th>
+                    <th>{t.expenses.description}</th>
+                    <th>{t.expenses.supplier}</th>
+                    <th className="text-end">{t.expenses.vatAmount}</th>
+                    <th className="text-end">{t.common.amount}</th>
+                    <th className="text-end">{t.common.actions}</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {visibleExpenses.map((exp) => (
-                    <tr key={exp.id}>
-                      <td>{formatDisplayDate(exp.expense_date)}</td>
-                      <td>{strings.expenseCategories[exp.category] || exp.category}</td>
-                      <td style={{ fontWeight: 600 }}>{exp.description}</td>
-                      <td>{exp.supplier || '—'}</td>
-                      <td className="text-end tabular">{formatMoney(exp.vat_amount, currency)}</td>
-                      <td className="text-end tabular" style={{ fontWeight: 700 }}>
-                        {formatMoney(exp.amount, currency)}
-                      </td>
-                      <td className="text-end">
-                        <div style={{ display: 'inline-flex', gap: 6 }}>
-                          <button
-                            type="button"
-                            className="btn btn-secondary btn-sm"
-                            onClick={() => openEdit(exp)}
-                          >
-                            <Edit3 size={14} />
-                            {strings.common.edit}
-                          </button>
-                          {canDelete && (
+                  {visibleExpenses.map((exp) => {
+                    const curr = normalizeCurrency(exp.currency);
+                    return (
+                      <tr key={exp.id}>
+                        <td>{formatDisplayDate(exp.expense_date, lang)}</td>
+                        <td>{t.expenseCategories[exp.category] || exp.category}</td>
+                        <td style={{ fontWeight: 600 }}>{exp.description}</td>
+                        <td>{exp.supplier || '—'}</td>
+                        <td className="text-end tabular">{formatMoney(exp.vat_amount, curr, lang)}</td>
+                        <td className="text-end tabular" style={{ fontWeight: 700 }}>
+                          {formatMoney(exp.amount, curr, lang)}
+                        </td>
+                        <td className="text-end">
+                          <div style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
                             <button
                               type="button"
-                              className="btn btn-danger btn-sm"
-                              aria-label={`Delete ${exp.description}`}
-                              onClick={() => setDeleteTarget(exp)}
+                              className="btn btn-secondary btn-sm"
+                              onClick={() => openEdit(exp)}
                             >
-                              <Trash2 size={14} />
+                              <Edit3 size={14} />
+                              {t.common.edit}
                             </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
+                            {canDelete && (
+                              <button
+                                type="button"
+                                className="btn-trash-subtle"
+                                aria-label={t.common.delete}
+                                onClick={() => {
+                                  setDeleteError(null);
+                                  setDeleteTarget(exp);
+                                }}
+                              >
+                                <Trash2 size={15} />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -486,7 +597,7 @@ export function ExpensesPage() {
 
       <ModalSheet
         open={sheetOpen}
-        title={editing ? strings.expenses.editExpense : strings.expenses.addExpense}
+        title={editing ? t.expenses.editExpense : t.expenses.addExpense}
         onClose={() => setSheetOpen(false)}
       >
         <form onSubmit={handleSave} className="form-grid">
@@ -499,7 +610,7 @@ export function ExpensesPage() {
           <div className="form-grid form-grid-2">
             <div className="field">
               <label className="field-label" htmlFor="exp-date">
-                {strings.expenses.expenseDate} *
+                {t.expenses.expenseDate} *
               </label>
               <input
                 id="exp-date"
@@ -513,7 +624,7 @@ export function ExpensesPage() {
 
             <div className="field">
               <label className="field-label" htmlFor="exp-cat">
-                {strings.expenses.category} *
+                {t.expenses.category} *
               </label>
               <select
                 id="exp-cat"
@@ -525,7 +636,7 @@ export function ExpensesPage() {
               >
                 {CATEGORIES.map((c) => (
                   <option key={c} value={c}>
-                    {strings.expenseCategories[c]}
+                    {t.expenseCategories[c]}
                   </option>
                 ))}
               </select>
@@ -533,8 +644,30 @@ export function ExpensesPage() {
           </div>
 
           <div className="field">
+            <span className="field-label">{t.common.currency}</span>
+            <SlidingSegmented
+              activeKey={form.currency}
+              role="group"
+              aria-label={t.common.currency}
+              style={{ width: '100%' }}
+            >
+              {CURRENCIES.map((code) => (
+                <button
+                  key={code}
+                  type="button"
+                  className={`segmented-btn ${form.currency === code ? 'is-active' : ''}`}
+                  style={{ flex: 1 }}
+                  onClick={() => setForm((f) => ({ ...f, currency: code }))}
+                >
+                  {t.currencies[code]}
+                </button>
+              ))}
+            </SlidingSegmented>
+          </div>
+
+          <div className="field">
             <label className="field-label" htmlFor="exp-desc">
-              {strings.expenses.description} *
+              {t.expenses.description} *
             </label>
             <input
               id="exp-desc"
@@ -548,7 +681,7 @@ export function ExpensesPage() {
 
           <div className="field">
             <label className="field-label" htmlFor="exp-supplier">
-              {strings.expenses.supplier}
+              {t.expenses.supplier}
             </label>
             <input
               id="exp-supplier"
@@ -562,12 +695,13 @@ export function ExpensesPage() {
           <div className="form-grid form-grid-2">
             <div className="field">
               <label className="field-label" htmlFor="exp-amount">
-                {strings.expenses.amountInclVat} *
+                {t.expenses.amountInclVat} ({form.currency}) *
               </label>
               <input
                 id="exp-amount"
                 type="text"
                 inputMode="decimal"
+                dir="ltr"
                 className="input tabular"
                 value={form.amount}
                 onChange={(e) => setForm((f) => ({ ...f, amount: e.target.value }))}
@@ -577,12 +711,13 @@ export function ExpensesPage() {
 
             <div className="field">
               <label className="field-label" htmlFor="exp-vat">
-                {strings.expenses.vatAmount}
+                {t.expenses.vatAmount} ({form.currency})
               </label>
               <input
                 id="exp-vat"
                 type="text"
                 inputMode="decimal"
+                dir="ltr"
                 className="input tabular"
                 value={form.vat_amount}
                 onChange={(e) => setForm((f) => ({ ...f, vat_amount: e.target.value }))}
@@ -593,24 +728,32 @@ export function ExpensesPage() {
           <div className="form-grid form-grid-2">
             <div className="field">
               <label className="field-label" htmlFor="exp-via">
-                {strings.expenses.paidVia}
+                {t.expenses.paidVia}
               </label>
-              <input
+              <select
                 id="exp-via"
-                type="text"
-                className="input"
+                className="select"
                 value={form.paid_via}
-                onChange={(e) => setForm((f) => ({ ...f, paid_via: e.target.value }))}
-              />
+                onChange={(e) =>
+                  setForm((f) => ({ ...f, paid_via: e.target.value as PaymentMethod }))
+                }
+              >
+                {PAID_VIA_OPTIONS.map((m) => (
+                  <option key={m} value={m}>
+                    {t.paymentMethods[m]}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div className="field">
               <label className="field-label" htmlFor="exp-ref">
-                {strings.common.reference}
+                {t.common.reference}
               </label>
               <input
                 id="exp-ref"
                 type="text"
+                dir="ltr"
                 className="input"
                 value={form.reference}
                 onChange={(e) => setForm((f) => ({ ...f, reference: e.target.value }))}
@@ -620,43 +763,28 @@ export function ExpensesPage() {
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
             <button type="button" className="btn btn-secondary" onClick={() => setSheetOpen(false)}>
-              {strings.common.cancel}
+              {t.common.cancel}
             </button>
             <button type="submit" className="btn btn-primary" disabled={saving}>
-              {saving ? strings.common.saving : strings.common.save}
+              {saving ? t.common.saving : t.common.save}
             </button>
           </div>
         </form>
       </ModalSheet>
 
-      <ModalSheet
+      <DeleteRecordModal
         open={Boolean(deleteTarget)}
-        title={strings.expenses.deleteConfirmTitle}
-        onClose={() => setDeleteTarget(null)}
-      >
-        <div className="form-grid">
-          <p className="caption" style={{ fontSize: 14, margin: 0 }}>
-            {strings.expenses.deleteConfirmBody}
-          </p>
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={() => setDeleteTarget(null)}
-            >
-              {strings.common.cancel}
-            </button>
-            <button
-              type="button"
-              className="btn btn-danger"
-              disabled={deleting}
-              onClick={() => void handleDelete()}
-            >
-              {deleting ? strings.common.loading : strings.common.delete}
-            </button>
-          </div>
-        </div>
-      </ModalSheet>
+        onClose={() => {
+          setDeleteTarget(null);
+          setDeleteError(null);
+        }}
+        title={t.expenses.deleteTitle}
+        body={t.expenses.deleteBody}
+        recordLabel={deleteTarget?.description || ''}
+        deleting={deleting}
+        errorMessage={deleteError}
+        onConfirm={() => void handleConfirmDelete()}
+      />
     </div>
   );
 }

@@ -1,21 +1,39 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { AlertTriangle, CreditCard, Edit3, Plus, Search, Users } from 'lucide-react';
+import {
+  AlertTriangle,
+  CreditCard,
+  Download,
+  Edit3,
+  Plus,
+  Search,
+  Trash2,
+  Upload,
+  Users,
+} from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { useLanguage } from '../contexts/LanguageContext';
 import { useToast } from '../contexts/ToastContext';
 import { requireSupabase } from '../lib/supabase';
+import { CURRENCIES, convertCurrency, normalizeCurrency } from '../lib/currency';
 import { extractErrorMessage, formatMoney } from '../lib/format';
-import { strings } from '../constants/strings.en';
+import { exportToXlsx } from '../lib/excel';
 import { getPermissions } from '../lib/permissions';
-import type { Customer } from '../types/database';
+import type { CurrencyCode, Customer } from '../types/database';
 import { ModalSheet } from '../components/ModalSheet';
 import { MotionDiv, MotionSection } from '../components/MotionCard';
 import { SlidingSegmented } from '../components/SlidingSegmented';
+import { PageSettingsButton } from '../components/PageSettingsDrawer';
+import { DeleteRecordModal } from '../components/DeleteRecordModal';
+import { ExcelImportModal } from '../components/ExcelImportModal';
 
 interface CustomerFormState {
   name: string;
+  name_ar: string;
+  company_name: string;
   contact_person: string;
   phone: string;
+  whatsapp: string;
   email: string;
   address: string;
   city: string;
@@ -29,8 +47,11 @@ interface CustomerFormState {
 function emptyCustomerForm(defaultTerms: number): CustomerFormState {
   return {
     name: '',
+    name_ar: '',
+    company_name: '',
     contact_person: '',
     phone: '',
+    whatsapp: '',
     email: '',
     address: '',
     city: '',
@@ -55,6 +76,7 @@ export function CustomerFormSheet({
   onClose: () => void;
   onSaved: (saved: Customer) => void;
 }) {
+  const { t } = useLanguage();
   const { showToast } = useToast();
   const [form, setForm] = useState<CustomerFormState>(() => emptyCustomerForm(defaultTerms));
   const [saving, setSaving] = useState(false);
@@ -66,8 +88,11 @@ export function CustomerFormSheet({
     if (editing) {
       setForm({
         name: editing.name || '',
+        name_ar: editing.name_ar || '',
+        company_name: editing.company_name || '',
         contact_person: editing.contact_person || '',
         phone: editing.phone || '',
+        whatsapp: editing.whatsapp || '',
         email: editing.email || '',
         address: editing.address || '',
         city: editing.city || '',
@@ -88,19 +113,19 @@ export function CustomerFormSheet({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!form.name.trim()) {
-      setError('Company name is required.');
+      setError(`${t.customers.name} *`);
       return;
     }
     const creditLimit = Number(form.credit_limit || 0);
     if (!Number.isFinite(creditLimit) || creditLimit < 0) {
-      setError('Credit limit must be 0 or greater.');
+      setError(`${t.customers.creditLimit} >= 0`);
       return;
     }
 
     const termsParsed =
       form.payment_terms_days.trim() === '' ? null : Number(form.payment_terms_days);
     if (termsParsed !== null && (!Number.isFinite(termsParsed) || termsParsed < 0)) {
-      setError('Payment terms must be 0 or greater.');
+      setError(`${t.customers.paymentTerms} >= 0`);
       return;
     }
 
@@ -111,8 +136,11 @@ export function CustomerFormSheet({
       const sb = requireSupabase();
       const payload = {
         name: form.name.trim(),
+        name_ar: form.name_ar.trim() || null,
+        company_name: form.company_name.trim() || null,
         contact_person: form.contact_person.trim() || null,
         phone: form.phone.trim() || null,
+        whatsapp: form.whatsapp.trim() || null,
         email: form.email.trim() || null,
         address: form.address.trim() || null,
         city: form.city.trim() || null,
@@ -131,7 +159,7 @@ export function CustomerFormSheet({
           .select('*')
           .single();
         if (err) throw err;
-        showToast('Customer updated', 'success');
+        showToast(t.common.saved, 'success');
         onSaved(data as Customer);
       } else {
         const { data, error: err } = await sb
@@ -140,7 +168,7 @@ export function CustomerFormSheet({
           .select('*')
           .single();
         if (err) throw err;
-        showToast('Customer added', 'success');
+        showToast(t.common.saved, 'success');
         onSaved(data as Customer);
       }
       onClose();
@@ -154,7 +182,7 @@ export function CustomerFormSheet({
   return (
     <ModalSheet
       open={open}
-      title={editing ? strings.customers.editCustomer : strings.customers.addCustomer}
+      title={editing ? t.customers.editCustomer : t.customers.addCustomer}
       onClose={onClose}
       wide
     >
@@ -168,12 +196,13 @@ export function CustomerFormSheet({
         <div className="form-grid form-grid-2">
           <div className="field">
             <label className="field-label" htmlFor="cust-name">
-              {strings.customers.name} *
+              {t.customers.name} *
             </label>
             <input
               id="cust-name"
               type="text"
               className="input"
+              dir="ltr"
               value={form.name}
               onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
               required
@@ -181,8 +210,35 @@ export function CustomerFormSheet({
           </div>
 
           <div className="field">
+            <label className="field-label" htmlFor="cust-name-ar">
+              {t.customers.nameAr}
+            </label>
+            <input
+              id="cust-name-ar"
+              type="text"
+              className="input"
+              dir="rtl"
+              value={form.name_ar}
+              onChange={(e) => setForm((f) => ({ ...f, name_ar: e.target.value }))}
+            />
+          </div>
+
+          <div className="field">
+            <label className="field-label" htmlFor="cust-company">
+              {t.customers.companyName}
+            </label>
+            <input
+              id="cust-company"
+              type="text"
+              className="input"
+              value={form.company_name}
+              onChange={(e) => setForm((f) => ({ ...f, company_name: e.target.value }))}
+            />
+          </div>
+
+          <div className="field">
             <label className="field-label" htmlFor="cust-contact">
-              {strings.customers.contactPerson}
+              {t.customers.contactPerson}
             </label>
             <input
               id="cust-contact"
@@ -195,25 +251,41 @@ export function CustomerFormSheet({
 
           <div className="field">
             <label className="field-label" htmlFor="cust-phone">
-              {strings.customers.phone}
+              {t.customers.phone}
             </label>
             <input
               id="cust-phone"
               type="tel"
-              className="input"
+              className="input tabular"
+              dir="ltr"
               value={form.phone}
               onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))}
             />
           </div>
 
           <div className="field">
+            <label className="field-label" htmlFor="cust-whatsapp">
+              {t.customers.whatsapp}
+            </label>
+            <input
+              id="cust-whatsapp"
+              type="tel"
+              className="input tabular"
+              dir="ltr"
+              value={form.whatsapp}
+              onChange={(e) => setForm((f) => ({ ...f, whatsapp: e.target.value }))}
+            />
+          </div>
+
+          <div className="field">
             <label className="field-label" htmlFor="cust-email">
-              {strings.customers.email}
+              {t.customers.email}
             </label>
             <input
               id="cust-email"
               type="email"
               className="input"
+              dir="ltr"
               value={form.email}
               onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
             />
@@ -221,7 +293,7 @@ export function CustomerFormSheet({
 
           <div className="field">
             <label className="field-label" htmlFor="cust-city">
-              {strings.customers.city}
+              {t.customers.city}
             </label>
             <input
               id="cust-city"
@@ -234,12 +306,13 @@ export function CustomerFormSheet({
 
           <div className="field">
             <label className="field-label" htmlFor="cust-trn">
-              {strings.customers.taxNumber}
+              {t.customers.taxNumber}
             </label>
             <input
               id="cust-trn"
               type="text"
-              className="input"
+              className="input tabular"
+              dir="ltr"
               value={form.tax_number}
               onChange={(e) => setForm((f) => ({ ...f, tax_number: e.target.value }))}
             />
@@ -247,12 +320,13 @@ export function CustomerFormSheet({
 
           <div className="field">
             <label className="field-label" htmlFor="cust-credit">
-              {strings.customers.creditLimit}
+              {t.customers.creditLimit}
             </label>
             <input
               id="cust-credit"
               type="text"
               inputMode="decimal"
+              dir="ltr"
               className="input tabular"
               value={form.credit_limit}
               onChange={(e) => setForm((f) => ({ ...f, credit_limit: e.target.value }))}
@@ -261,12 +335,13 @@ export function CustomerFormSheet({
 
           <div className="field">
             <label className="field-label" htmlFor="cust-terms">
-              {strings.customers.paymentTerms}
+              {t.customers.paymentTerms}
             </label>
             <input
               id="cust-terms"
               type="number"
               min="0"
+              dir="ltr"
               className="input tabular"
               value={form.payment_terms_days}
               onChange={(e) => setForm((f) => ({ ...f, payment_terms_days: e.target.value }))}
@@ -276,7 +351,7 @@ export function CustomerFormSheet({
 
         <div className="field">
           <label className="field-label" htmlFor="cust-address">
-            {strings.customers.address}
+            {t.customers.address}
           </label>
           <input
             id="cust-address"
@@ -289,7 +364,7 @@ export function CustomerFormSheet({
 
         <div className="field">
           <label className="field-label" htmlFor="cust-notes">
-            {strings.common.notes}
+            {t.common.notes}
           </label>
           <textarea
             id="cust-notes"
@@ -301,7 +376,7 @@ export function CustomerFormSheet({
 
         {editing && (
           <div className="switch-row">
-            <span className="field-label">{strings.customers.activeCustomer}</span>
+            <span className="field-label">{t.customers.activeCustomer}</span>
             <button
               type="button"
               role="switch"
@@ -316,10 +391,10 @@ export function CustomerFormSheet({
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 6 }}>
           <button type="button" className="btn btn-secondary" onClick={onClose}>
-            {strings.common.cancel}
+            {t.common.cancel}
           </button>
           <button type="submit" className="btn btn-primary" disabled={saving}>
-            {saving ? strings.common.saving : strings.common.save}
+            {saving ? t.common.saving : t.common.save}
           </button>
         </div>
       </form>
@@ -327,13 +402,21 @@ export function CustomerFormSheet({
   );
 }
 
+type BalanceMap = Record<string, Partial<Record<CurrencyCode, number>>>;
+
 export function CustomersPage() {
-  const { role, settings, currency } = useAuth();
+  const { role, settings, currencyRates, pageSettings } = useAuth();
+  const { t, lang, localizedName } = useLanguage();
+  const { showToast } = useToast();
   const navigate = useNavigate();
-  const canEdit = getPermissions(role).canEditCustomers;
+  const perms = getPermissions(role);
+  const canEdit = perms.canEditCustomers;
+  const canImport = perms.canImport;
+
+  const showCreditLimit = pageSettings.customers?.show_credit_limit !== false;
 
   const [customers, setCustomers] = useState<Customer[]>([]);
-  const [balances, setBalances] = useState<Record<string, number>>({});
+  const [balances, setBalances] = useState<BalanceMap>({});
   const [dueFilter, setDueFilter] = useState<'all' | 'due'>('all');
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
@@ -341,6 +424,10 @@ export function CustomersPage() {
 
   const [sheetOpen, setSheetOpen] = useState(false);
   const [editing, setEditing] = useState<Customer | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<Customer | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const seqRef = useRef(0);
 
   const loadCustomers = useCallback(async (queryText: string) => {
@@ -355,7 +442,7 @@ export function CustomersPage() {
       if (q) {
         const pattern = `%${q}%`;
         custQuery = custQuery.or(
-          `name.ilike.${pattern},contact_person.ilike.${pattern},phone.ilike.${pattern}`
+          `name.ilike.${pattern},name_ar.ilike.${pattern},contact_person.ilike.${pattern},phone.ilike.${pattern}`
         );
       }
 
@@ -363,7 +450,7 @@ export function CustomersPage() {
         custQuery,
         sb
           .from('invoices')
-          .select('customer_id, total, amount_paid')
+          .select('customer_id, currency, total, amount_paid')
           .in('status', ['unpaid', 'partial']),
       ]);
 
@@ -371,11 +458,14 @@ export function CustomersPage() {
       if (custRes.error) throw custRes.error;
       if (invRes.error) throw invRes.error;
 
-      const balMap: Record<string, number> = {};
+      const balMap: BalanceMap = {};
       for (const row of invRes.data || []) {
         const cid = row.customer_id as string;
+        const curr = normalizeCurrency(row.currency as string | null);
         const due = Math.max(0, Number(row.total || 0) - Number(row.amount_paid || 0));
-        balMap[cid] = (balMap[cid] || 0) + due;
+        if (due <= 0) continue;
+        if (!balMap[cid]) balMap[cid] = {};
+        balMap[cid][curr] = (balMap[cid][curr] || 0) + due;
       }
 
       setCustomers((custRes.data as Customer[]) || []);
@@ -389,27 +479,146 @@ export function CustomersPage() {
   }, []);
 
   useEffect(() => {
-    const t = window.setTimeout(() => {
+    const timer = window.setTimeout(() => {
       void loadCustomers(search);
     }, 200);
-    return () => window.clearTimeout(t);
+    return () => window.clearTimeout(timer);
   }, [search, loadCustomers]);
+
+  const hasBalance = (cid: string): boolean => {
+    const map = balances[cid];
+    if (!map) return false;
+    return CURRENCIES.some((c) => (map[c] || 0) > 0);
+  };
+
+  const approxYerBalance = (cid: string): number => {
+    const map = balances[cid];
+    if (!map) return 0;
+    let total = 0;
+    for (const code of CURRENCIES) {
+      const amt = map[code] || 0;
+      if (amt <= 0) continue;
+      const converted = convertCurrency(amt, code, 'YER', currencyRates);
+      if (converted !== null) total += converted;
+    }
+    return total;
+  };
+
+  const renderBalanceList = (cid: string) => {
+    const map = balances[cid];
+    const entries = CURRENCIES.filter((code) => (map?.[code] || 0) > 0);
+    if (entries.length === 0) {
+      return <span className="tabular">{formatMoney(0, 'YER', lang)}</span>;
+    }
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 2, alignItems: 'flex-end' }}>
+        {entries.map((code) => (
+          <span key={code} className="tabular" style={{ fontWeight: 700 }}>
+            {formatMoney(map?.[code] || 0, code, lang)}
+          </span>
+        ))}
+      </div>
+    );
+  };
+
+  const handleExportExcel = async () => {
+    if (customers.length === 0) {
+      showToast(t.common.noDataToExport, 'info');
+      return;
+    }
+    await exportToXlsx(
+      'joher-customers',
+      t.customers.title,
+      [
+        { header: 'Name (EN)', key: 'name', width: 26, getValue: (r) => r.name },
+        { header: 'Name (AR)', key: 'name_ar', width: 26, getValue: (r) => r.name_ar },
+        { header: 'Company', key: 'company_name', width: 24, getValue: (r) => r.company_name },
+        { header: 'Contact Person', key: 'contact_person', width: 20, getValue: (r) => r.contact_person },
+        { header: 'Phone', key: 'phone', width: 16, getValue: (r) => r.phone },
+        { header: 'WhatsApp', key: 'whatsapp', width: 16, getValue: (r) => r.whatsapp },
+        { header: 'City', key: 'city', width: 14, getValue: (r) => r.city },
+        { header: 'Credit Limit (YER)', key: 'credit_limit', width: 16, getValue: (r) => r.credit_limit },
+        { header: 'Due YER', key: 'due_yer', width: 14, getValue: (r) => r.due_yer },
+        { header: 'Due USD', key: 'due_usd', width: 14, getValue: (r) => r.due_usd },
+        { header: 'Due SAR', key: 'due_sar', width: 14, getValue: (r) => r.due_sar },
+      ],
+      customers.map((c) => {
+        const map = balances[c.id] || {};
+        return {
+          name: c.name,
+          name_ar: c.name_ar || '',
+          company_name: c.company_name || '',
+          contact_person: c.contact_person || '',
+          phone: c.phone || '',
+          whatsapp: c.whatsapp || '',
+          city: c.city || '',
+          credit_limit: c.credit_limit,
+          due_yer: map.YER || 0,
+          due_usd: map.USD || 0,
+          due_sar: map.SAR || 0,
+        };
+      })
+    );
+    showToast(t.common.exportedToast, 'success');
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      const sb = requireSupabase();
+      const { error: err } = await sb.rpc('delete_record', {
+        p_kind: 'customer',
+        p_id: deleteTarget.id,
+      });
+      if (err) throw err;
+      setDeleteTarget(null);
+      showToast(t.common.deleted, 'success');
+      await loadCustomers(search);
+    } catch (err) {
+      setDeleteError(extractErrorMessage(err));
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
       <div className="page-header">
-        <h1 className="page-title">{strings.customers.title}</h1>
-        <button
-          type="button"
-          className="btn btn-primary"
-          onClick={() => {
-            setEditing(null);
-            setSheetOpen(true);
-          }}
-        >
-          <Plus size={18} />
-          {strings.customers.addCustomer}
-        </button>
+        <h1 className="page-title">{t.customers.title}</h1>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <PageSettingsButton page="customers" />
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => void handleExportExcel()}
+          >
+            <Download size={15} />
+            {t.common.exportExcel}
+          </button>
+          {canImport && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setImportOpen(true)}
+            >
+              <Upload size={15} />
+              {t.common.importExcel}
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => {
+              setEditing(null);
+              setSheetOpen(true);
+            }}
+          >
+            <Plus size={18} />
+            {t.customers.addCustomer}
+          </button>
+        </div>
       </div>
 
       <MotionSection className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -419,28 +628,27 @@ export function CustomersPage() {
             <input
               type="search"
               className="input"
-              placeholder={strings.customers.searchPlaceholder}
+              placeholder={t.customers.searchPlaceholder}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              aria-label={strings.customers.searchPlaceholder}
+              aria-label={t.customers.searchPlaceholder}
             />
           </div>
 
-          <SlidingSegmented activeKey={dueFilter} role="group" aria-label="Customer payment filter">
+          <SlidingSegmented activeKey={dueFilter} role="group" aria-label={t.customers.title}>
             <button
               type="button"
               className={`segmented-btn ${dueFilter === 'all' ? 'is-active' : ''}`}
               onClick={() => setDueFilter('all')}
             >
-              {strings.customers.filterAll} ({customers.length})
+              {t.customers.filterAll} ({customers.length})
             </button>
             <button
               type="button"
               className={`segmented-btn ${dueFilter === 'due' ? 'is-active' : ''}`}
               onClick={() => setDueFilter('due')}
             >
-              {strings.customers.filterPaymentDue} (
-              {customers.filter((c) => (balances[c.id] || 0) > 0).length})
+              {t.customers.filterPaymentDue} ({customers.filter((c) => hasBalance(c.id)).length})
             </button>
           </SlidingSegmented>
         </div>
@@ -461,7 +669,7 @@ export function CustomersPage() {
               className="btn btn-secondary btn-sm"
               onClick={() => void loadCustomers(search)}
             >
-              {strings.common.retry}
+              {t.common.retry}
             </button>
           </div>
         )}
@@ -470,8 +678,8 @@ export function CustomersPage() {
           const displayedCustomers =
             dueFilter === 'due'
               ? customers
-                  .filter((c) => (balances[c.id] || 0) > 0)
-                  .sort((a, b) => (balances[b.id] || 0) - (balances[a.id] || 0))
+                  .filter((c) => hasBalance(c.id))
+                  .sort((a, b) => approxYerBalance(b.id) - approxYerBalance(a.id))
               : customers;
 
           if (displayedCustomers.length === 0) {
@@ -482,14 +690,14 @@ export function CustomersPage() {
                 </div>
                 <p style={{ margin: 0, fontWeight: 700, fontSize: 16 }}>
                   {dueFilter === 'due'
-                    ? strings.payments.emptyDue
+                    ? t.payments.emptyDue
                     : search.trim()
-                      ? strings.common.noResults
-                      : strings.customers.emptyTitle}
+                      ? t.common.noResults
+                      : t.customers.emptyTitle}
                 </p>
                 {!search.trim() && dueFilter === 'all' && (
                   <>
-                    <p className="caption">{strings.customers.emptyBody}</p>
+                    <p className="caption">{t.customers.emptyBody}</p>
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
@@ -499,7 +707,7 @@ export function CustomersPage() {
                       }}
                     >
                       <Plus size={16} />
-                      {strings.customers.addCustomer}
+                      {t.customers.addCustomer}
                     </button>
                   </>
                 )}
@@ -511,200 +719,239 @@ export function CustomersPage() {
             <>
               <div className="mobile-cards-list">
                 {displayedCustomers.map((c, idx) => {
-                const bal = balances[c.id] || 0;
-                const limit = Number(c.credit_limit || 0);
-                const pct = limit > 0 ? Math.min(100, (bal / limit) * 100) : 0;
-                const over = limit > 0 && bal > limit;
-                return (
-                  <MotionDiv
-                    key={c.id}
-                    className="mobile-card-item"
-                    delay={Math.min(idx * 0.03, 0.24)}
-                  >
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        gap: 8,
-                      }}
+                  const hasDue = hasBalance(c.id);
+                  const yerBal = approxYerBalance(c.id);
+                  const limit = Number(c.credit_limit || 0);
+                  const pct = limit > 0 ? Math.min(100, (yerBal / limit) * 100) : 0;
+                  const over = limit > 0 && yerBal > limit;
+                  return (
+                    <MotionDiv
+                      key={c.id}
+                      className="mobile-card-item"
+                      delay={Math.min(idx * 0.03, 0.24)}
                     >
-                      <Link
-                        to={`/customers/${c.id}`}
-                        style={{ fontWeight: 700, color: 'var(--ink)', textDecoration: 'none' }}
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: 8,
+                        }}
                       >
-                        {c.name}
-                      </Link>
-                      {!c.is_active && (
-                        <span className="status-badge status-void">{strings.common.inactive}</span>
-                      )}
-                    </div>
-                    <div className="caption">
-                      {[c.contact_person, c.phone].filter(Boolean).join(' · ') || 'No contact details'}
-                    </div>
-                    {limit > 0 && (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                        <div className="share-bar-track">
-                          <div
-                            className="share-bar-fill"
-                            style={{
-                              width: `${pct}%`,
-                              backgroundColor: over ? 'var(--red-gfx)' : 'var(--green-gfx)',
-                            }}
-                          />
+                        <Link
+                          to={`/customers/${c.id}`}
+                          style={{ fontWeight: 700, color: 'var(--ink)', textDecoration: 'none' }}
+                        >
+                          {localizedName(c)}
+                        </Link>
+                        {!c.is_active && (
+                          <span className="status-badge status-void">{t.common.inactive}</span>
+                        )}
+                      </div>
+                      <div className="caption">
+                        {c.contact_person || ''}
+                        {c.contact_person && c.phone ? ' · ' : ''}
+                        {c.phone && <bdi dir="ltr">{c.phone}</bdi>}
+                      </div>
+                      {showCreditLimit && limit > 0 && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                          <div className="share-bar-track">
+                            <div
+                              className="share-bar-fill"
+                              style={{
+                                width: `${pct}%`,
+                                backgroundColor: over ? 'var(--red-gfx)' : 'var(--green-gfx)',
+                              }}
+                            />
+                          </div>
+                          {over && (
+                            <span className="caption text-red" style={{ fontWeight: 700 }}>
+                              {t.customers.overLimitWarning}
+                            </span>
+                          )}
                         </div>
-                        {over && (
-                          <span className="caption text-red" style={{ fontWeight: 700 }}>
-                            {strings.customers.overLimitWarning}
-                          </span>
-                        )}
-                      </div>
-                    )}
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        gap: 8,
-                      }}
-                    >
-                      <span className="tabular" style={{ fontWeight: 700 }}>
-                        {formatMoney(bal, currency)}
-                      </span>
-                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                        {bal > 0 && (
-                          <Link
-                            to={`/payments?customerId=${c.id}`}
-                            className="btn btn-primary btn-sm"
-                          >
-                            <CreditCard size={14} />
-                            {strings.sales.collectAction}
-                          </Link>
-                        )}
-                        {canEdit && (
-                          <button
-                            type="button"
-                            className="btn btn-secondary btn-sm"
-                            onClick={() => {
-                              setEditing(c);
-                              setSheetOpen(true);
-                            }}
-                          >
-                            <Edit3 size={14} />
-                            {strings.common.edit}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </MotionDiv>
-                );
-              })}
-            </div>
-
-            <div className="desktop-table-wrap">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>{strings.customers.name}</th>
-                    <th>{strings.customers.contactPerson}</th>
-                    <th>{strings.customers.phone}</th>
-                    <th>{strings.customers.creditLimit}</th>
-                    <th className="text-end">{strings.customers.outstandingBalance}</th>
-                    {canEdit && <th className="text-end">{strings.common.actions}</th>}
-                  </tr>
-                </thead>
-                <tbody>
-                  {displayedCustomers.map((c) => {
-                    const bal = balances[c.id] || 0;
-                    const limit = Number(c.credit_limit || 0);
-                    const pct = limit > 0 ? Math.min(100, (bal / limit) * 100) : 0;
-                    const over = limit > 0 && bal > limit;
-                    return (
-                      <tr
-                        key={c.id}
-                        className="is-clickable"
-                        onClick={() => navigate(`/customers/${c.id}`)}
+                      )}
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: 8,
+                        }}
                       >
-                        <td>
-                          <div style={{ fontWeight: 700 }}>{c.name}</div>
-                          {!c.is_active && (
-                            <span className="caption">{strings.common.inactive}</span>
+                        {renderBalanceList(c.id)}
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                          {hasDue && (
+                            <Link
+                              to={`/payments?customerId=${c.id}`}
+                              className="btn btn-primary btn-sm"
+                            >
+                              <CreditCard size={14} />
+                              {t.sales.collectAction}
+                            </Link>
                           )}
-                        </td>
-                        <td>{c.contact_person || '—'}</td>
-                        <td>{c.phone || '—'}</td>
-                        <td style={{ minWidth: 160 }}>
-                          {limit > 0 ? (
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                              <span className="caption tabular">
-                                {formatMoney(limit, currency)}
-                              </span>
-                              <div className="share-bar-track">
-                                <div
-                                  className="share-bar-fill"
-                                  style={{
-                                    width: `${pct}%`,
-                                    backgroundColor: over ? 'var(--red-gfx)' : 'var(--green-gfx)',
-                                  }}
-                                />
-                              </div>
-                              {over && (
-                                <span
-                                  className="caption text-red"
-                                  style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontWeight: 700 }}
-                                >
-                                  <AlertTriangle size={12} />
-                                  {strings.customers.overLimitWarning}
-                                </span>
+                          {canEdit && (
+                            <>
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                onClick={() => {
+                                  setEditing(c);
+                                  setSheetOpen(true);
+                                }}
+                              >
+                                <Edit3 size={14} />
+                                {t.common.edit}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn-trash-subtle"
+                                aria-label={t.common.delete}
+                                onClick={() => {
+                                  setDeleteError(null);
+                                  setDeleteTarget(c);
+                                }}
+                              >
+                                <Trash2 size={15} />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </MotionDiv>
+                  );
+                })}
+              </div>
+
+              <div className="desktop-table-wrap">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>{t.customers.title}</th>
+                      <th>{t.customers.contactPerson}</th>
+                      <th>{t.customers.phone}</th>
+                      {showCreditLimit && <th>{t.customers.creditLimit}</th>}
+                      <th className="text-end">{t.customers.outstandingBalance}</th>
+                      <th className="text-end">{t.common.actions}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {displayedCustomers.map((c) => {
+                      const hasDue = hasBalance(c.id);
+                      const yerBal = approxYerBalance(c.id);
+                      const limit = Number(c.credit_limit || 0);
+                      const pct = limit > 0 ? Math.min(100, (yerBal / limit) * 100) : 0;
+                      const over = limit > 0 && yerBal > limit;
+                      return (
+                        <tr
+                          key={c.id}
+                          className="is-clickable"
+                          onClick={() => navigate(`/customers/${c.id}`)}
+                        >
+                          <td>
+                            <div style={{ fontWeight: 700 }}>{localizedName(c)}</div>
+                            {!c.is_active && (
+                              <span className="caption">{t.common.inactive}</span>
+                            )}
+                          </td>
+                          <td>{c.contact_person || '—'}</td>
+                          <td>{c.phone ? <bdi dir="ltr">{c.phone}</bdi> : '—'}</td>
+                          {showCreditLimit && (
+                            <td style={{ minWidth: 160 }}>
+                              {limit > 0 ? (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                                  <span className="caption tabular">
+                                    {formatMoney(limit, 'YER', lang)}
+                                  </span>
+                                  <div className="share-bar-track">
+                                    <div
+                                      className="share-bar-fill"
+                                      style={{
+                                        width: `${pct}%`,
+                                        backgroundColor: over ? 'var(--red-gfx)' : 'var(--green-gfx)',
+                                      }}
+                                    />
+                                  </div>
+                                  {over && (
+                                    <span
+                                      className="caption text-red"
+                                      style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: 4,
+                                        fontWeight: 700,
+                                      }}
+                                    >
+                                      <AlertTriangle size={12} />
+                                      {t.customers.overLimitWarning}
+                                    </span>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="caption">—</span>
                               )}
-                            </div>
-                          ) : (
-                            <span className="caption">—</span>
+                            </td>
                           )}
-                        </td>
-                        <td className="text-end tabular" style={{ fontWeight: 700 }}>
-                          {formatMoney(bal, currency)}
-                        </td>
-                        {(canEdit || bal > 0) && (
+                          <td className="text-end">{renderBalanceList(c.id)}</td>
                           <td
                             className="text-end"
                             onClick={(e) => {
                               e.stopPropagation();
                             }}
                           >
-                            <div style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                              {bal > 0 && (
+                            <div
+                              style={{
+                                display: 'inline-flex',
+                                gap: 6,
+                                flexWrap: 'wrap',
+                                justifyContent: 'flex-end',
+                                alignItems: 'center',
+                              }}
+                            >
+                              {hasDue && (
                                 <Link
                                   to={`/payments?customerId=${c.id}`}
                                   className="btn btn-primary btn-sm"
                                 >
                                   <CreditCard size={14} />
-                                  {strings.sales.collectAction}
+                                  {t.sales.collectAction}
                                 </Link>
                               )}
                               {canEdit && (
-                                <button
-                                  type="button"
-                                  className="btn btn-secondary btn-sm"
-                                  onClick={() => {
-                                    setEditing(c);
-                                    setSheetOpen(true);
-                                  }}
-                                >
-                                  <Edit3 size={14} />
-                                  {strings.common.edit}
-                                </button>
+                                <>
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    onClick={() => {
+                                      setEditing(c);
+                                      setSheetOpen(true);
+                                    }}
+                                  >
+                                    <Edit3 size={14} />
+                                    {t.common.edit}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn-trash-subtle"
+                                    aria-label={t.common.delete}
+                                    onClick={() => {
+                                      setDeleteError(null);
+                                      setDeleteTarget(c);
+                                    }}
+                                  >
+                                    <Trash2 size={15} />
+                                  </button>
+                                </>
                               )}
                             </div>
                           </td>
-                        )}
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
           );
         })()}
       </MotionSection>
@@ -715,6 +962,27 @@ export function CustomersPage() {
         defaultTerms={settings?.payment_terms_days ?? 30}
         onClose={() => setSheetOpen(false)}
         onSaved={() => void loadCustomers(search)}
+      />
+
+      <ExcelImportModal
+        open={importOpen}
+        kind="customers"
+        onClose={() => setImportOpen(false)}
+        onImported={() => void loadCustomers(search)}
+      />
+
+      <DeleteRecordModal
+        open={Boolean(deleteTarget)}
+        onClose={() => {
+          setDeleteTarget(null);
+          setDeleteError(null);
+        }}
+        title={t.customers.deleteTitle}
+        body={t.customers.deleteBody}
+        recordLabel={deleteTarget ? localizedName(deleteTarget) : ''}
+        deleting={deleting}
+        errorMessage={deleteError}
+        onConfirm={() => void handleConfirmDelete()}
       />
     </div>
   );

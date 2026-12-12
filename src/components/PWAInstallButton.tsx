@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
-import { Download, Share, Smartphone } from 'lucide-react';
+import { useState } from 'react';
+import { Download, Smartphone } from 'lucide-react';
 import { usePWAInstall } from '../lib/usePWAInstall';
+import { useLanguage } from '../contexts/LanguageContext';
 import { ModalSheet } from './ModalSheet';
 
 export function PWAInstallButton({
@@ -11,6 +12,7 @@ export function PWAInstallButton({
   onAction?: () => void;
 }) {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+  const { t } = useLanguage();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
 
   if (isInstalled) {
@@ -26,17 +28,17 @@ export function PWAInstallButton({
     return variant === 'menu' ? (
       <button type="button" className="dropdown-item-btn" onClick={() => void handleInstallClick()}>
         <Download size={18} />
-        <span>Install app</span>
+        <span>{t.pwa.installApp}</span>
       </button>
     ) : (
       <button
         type="button"
         className="btn btn-secondary btn-sm"
         onClick={() => void handleInstallClick()}
-        aria-label="Install app"
+        aria-label={t.pwa.installApp}
       >
         <Download size={15} />
-        <span>Install app</span>
+        <span>{t.pwa.installApp}</span>
       </button>
     );
   }
@@ -53,40 +55,30 @@ export function PWAInstallButton({
             }}
           >
             <Smartphone size={18} />
-            <span>Install app</span>
+            <span>{t.pwa.installApp}</span>
           </button>
         ) : (
           <button
             type="button"
             className="btn btn-secondary btn-sm"
             onClick={() => setShowIOSGuide(true)}
-            aria-label="Install app on iOS"
+            aria-label={t.pwa.installApp}
           >
             <Smartphone size={15} />
-            <span>Install app</span>
+            <span>{t.pwa.installApp}</span>
           </button>
         )}
 
         <ModalSheet
           open={showIOSGuide}
-          title="Install Johar Tools on iPhone / iPad"
+          title={t.pwa.iosTitle}
           onClose={() => setShowIOSGuide(false)}
         >
           <div className="form-grid" style={{ gap: 14 }}>
             <div className="nested-tile" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <p style={{ margin: 0, fontSize: 14 }}>
-                1. Tap the{' '}
-                <strong style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  <Share size={14} /> Share
-                </strong>{' '}
-                button in Safari&apos;s toolbar.
-              </p>
-              <p style={{ margin: 0, fontSize: 14 }}>
-                2. Scroll down and tap <strong>Add to Home Screen</strong>.
-              </p>
-              <p style={{ margin: 0, fontSize: 14 }}>
-                3. Tap <strong>Add</strong> to launch Johar Tools full-screen from your home screen.
-              </p>
+              <p style={{ margin: 0, fontSize: 14 }}>{t.pwa.iosStep1}</p>
+              <p style={{ margin: 0, fontSize: 14 }}>{t.pwa.iosStep2}</p>
+              <p style={{ margin: 0, fontSize: 14 }}>{t.pwa.iosStep3}</p>
             </div>
             <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
               <button
@@ -97,7 +89,7 @@ export function PWAInstallButton({
                   onAction?.();
                 }}
               >
-                Got it
+                {t.pwa.gotIt}
               </button>
             </div>
           </div>
